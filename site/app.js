@@ -1,0 +1,576 @@
+/* Stock Intelligence - static frontend for GitHub Pages. Reads JSON exported by stockalert/export_site.py. */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const app = $("#app");
+const state = { summary: null, alerts: null, calendar: null, nifty: null, bySym: {}, charts: [] };
+
+// ---------------------------------------------------------------- utils
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const isNum = (v) => typeof v === "number" && isFinite(v);
+function fmt(v, d = 1, suf = "") {
+  if (!isNum(v)) return "—";
+  return v.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }) + suf;
+}
+const pct = (v, d = 1) => (isNum(v) ? `<span class="${v > 0 ? "up" : v < 0 ? "down" : ""}">${v > 0 ? "▲" : v < 0 ? "▼" : ""} ${fmt(Math.abs(v), d)}%</span>` : "—");
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const stockLink = (s) => `<a href="#/stock/${encodeURIComponent(s)}">${esc(s)}</a>`;
+const scoreBar = (v) => (isNum(v) ? `<span class="bar"><i style="width:${Math.max(0, Math.min(100, v))}%"></i></span>${fmt(v, 0)}` : "—");
+
+async function getJSON(path) {
+  const r = await fetch(path, { cache: "no-cache" });
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+}
+async function load() {
+  if (!state.summary) {
+    state.summary = await getJSON("data/summary.json");
+    state.summary.stocks.forEach((s) => (state.bySym[s.symbol] = s));
+    $("#symbols").innerHTML = state.summary.stocks.map((s) => `<option value="${esc(s.symbol)}">${esc(s.name || "")}</option>`).join("");
+    $("#asof").textContent = `Data as of ${state.summary.metrics_as_of || "—"} · ${state.summary.stocks.length} stocks`;
+  }
+}
+const tracked = () => new Set((state.summary.watchlists || []).map((w) => w.symbol));
+
+function disposeCharts() { state.charts.forEach((c) => c.dispose()); state.charts = []; }
+function chart(el, option) {
+  if (!window.echarts) {  // CDN blocked/offline: keep the rest of the page working
+    el.innerHTML = '<p class="muted">Charts unavailable (chart library failed to load).</p>';
+    return { on() {}, dispose() {}, resize() {} };
+  }
+  const c = echarts.init(el, null, { renderer: "canvas" });
+  const base = {
+    textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, sans-serif", color: css("--ink-2") },
+    tooltip: { backgroundColor: css("--surface"), borderColor: css("--border"), textStyle: { color: css("--ink") } },
+    animation: false,
+  };
+  c.setOption(Object.assign(base, option));
+  state.charts.push(c);
+  return c;
+}
+window.addEventListener("resize", () => state.charts.forEach((c) => c.resize()));
+const axisStyle = () => ({
+  axisLine: { lineStyle: { color: css("--axis") } }, axisTick: { show: false },
+  axisLabel: { color: css("--ink-2") }, splitLine: { lineStyle: { color: css("--grid") } },
+});
+
+/* Sortable table. cols: [{key, label, num, render(row), sort}] */
+function table(rows, cols, opts = {}) {
+  const id = "t" + Math.random().toString(36).slice(2);
+  const wrap = document.createElement("div");
+  wrap.className = "tbl-wrap";
+  let sortKey = opts.sortKey, dir = opts.dir || -1;
+  function draw() {
+    let data = rows.slice();
+    if (sortKey) {
+      const col = cols.find((c) => c.key === sortKey);
+      const get = col && col.sort ? col.sort : (r) => r[sortKey];
+      data.sort((a, b) => {
+        const x = get(a), y = get(b);
+        if (x == null && y == null) return 0;
+        if (x == null) return 1;
+        if (y == null) return -1;
+        return (x > y ? 1 : x < y ? -1 : 0) * dir;
+      });
+    }
+    if (opts.limit) data = data.slice(0, opts.limit);
+    wrap.innerHTML = `<table id="${id}"><thead><tr>${cols.map((c) =>
+      `<th class="sortable ${c.num ? "num" : ""}" data-k="${c.key}">${esc(c.label)}${sortKey === c.key ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
+      <tbody>${data.map((r) => `<tr>${cols.map((c) => `<td class="${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}">${c.render ? c.render(r) : esc(r[c.key] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>
+      ${data.length ? "" : '<p class="muted">No rows.</p>'}`;
+    wrap.querySelectorAll("th").forEach((th) => th.addEventListener("click", () => {
+      const k = th.dataset.k;
+      dir = sortKey === k ? -dir : -1;
+      sortKey = k;
+      draw();
+    }));
+  }
+  draw();
+  return wrap;
+}
+const numCol = (key, label, d = 1, suf = "") => ({ key, label, num: true, render: (r) => fmt(r[key], d, suf) });
+
+function alertCard(a) {
+  const nums = a.numbers && Object.keys(a.numbers).length
+    ? `<div class="meta">${Object.entries(a.numbers).filter(([, v]) => v != null).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</div>` : "";
+  return `<div class="alert ${a.priority}">
+    <div class="t"><span class="badge ${a.priority}">${a.priority}</span>${a.symbol ? stockLink(a.symbol) + " · " : ""}${esc((a.title || "").replace(/^[A-Z0-9&-]+: /, ""))}</div>
+    <div class="meta">${esc(a.category || "")} · ${esc(a.created_at || "")}</div>
+    <div>${esc(a.why || "")}</div>${nums}${a.source ? `<div class="small"><a href="${esc(a.source)}" target="_blank" rel="noopener">Source ↗</a></div>` : ""}</div>`;
+}
+
+// ---------------------------------------------------------------- pages
+async function dashboard() {
+  const S = state.summary.stocks;
+  state.alerts = state.alerts || (await getJSON("data/alerts.json"));
+  state.calendar = state.calendar || (await getJSON("data/calendar.json"));
+  const r1 = S.map((s) => s.ret_1d).filter(isNum);
+  const adv = r1.filter((x) => x > 0).length, dec = r1.filter((x) => x < 0).length;
+  const med = r1.length ? r1.slice().sort((a, b) => a - b)[Math.floor(r1.length / 2)] : null;
+  const a200 = S.map((s) => s.above_200dma).filter(isNum);
+  const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const p1 = state.alerts.alerts.filter((a) => a.priority === "P1" && a.created_at >= day);
+  const tr = tracked();
+  app.innerHTML = `
+    <h1>Dashboard</h1><p class="muted small">Universe of ${S.length} NSE stocks · updated ${esc(state.summary.generated)}</p>
+    <div class="tiles">
+      <div class="tile"><div class="label">Advancers / decliners</div><div class="value">${adv} / ${dec}</div></div>
+      <div class="tile"><div class="label">Median move today</div><div class="value">${pct(med, 2)}</div></div>
+      <div class="tile"><div class="label">P1 alerts (24h)</div><div class="value">${p1.length}</div></div>
+      <div class="tile"><div class="label">Above 200-DMA</div><div class="value">${a200.length ? fmt(a200.reduce((x, y) => x + y, 0) / a200.length * 100, 0, "%") : "—"}</div></div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Today's P1 alerts</h2><div id="p1"></div></div>
+      <div class="card"><h2>Watchlist</h2><div id="wl"></div><h3>Upcoming results (7 days)</h3><div id="up"></div></div>
+    </div>
+    <div class="card" style="margin-top:16px"><h2>Sector heatmap</h2><p class="muted small">Tile size = market cap · colour = today's move (blue up, red down, grey flat)</p><div id="heat" class="chart lg"></div></div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><h2>Top gainers</h2><div id="gain"></div></div>
+      <div class="card"><h2>Top losers</h2><div id="lose"></div></div>
+    </div>`;
+  const mine = p1.filter((a) => tr.has(a.symbol));
+  const rest = p1.filter((a) => !tr.has(a.symbol));
+  $("#p1").innerHTML = [...mine, ...rest].slice(0, 12).map(alertCard).join("") || '<p class="muted">No P1 alerts in the last 24 hours.</p>';
+  const wl = S.filter((s) => tr.has(s.symbol));
+  $("#wl").append(wl.length ? table(wl, [
+    { key: "symbol", label: "Stock", render: (r) => stockLink(r.symbol) },
+    numCol("price", "Price", 2), { key: "ret_1d", label: "1D", num: true, render: (r) => pct(r.ret_1d, 2) },
+    { key: "ret_1m", label: "1M", num: true, render: (r) => pct(r.ret_1m) },
+    { key: "score_overall", label: "Score", num: true, render: (r) => scoreBar(r.score_overall) },
+    { key: "red_flag_count", label: "Flags", num: true, render: (r) => fmt(r.red_flag_count, 0) },
+  ], { sortKey: "ret_1d" }) : Object.assign(document.createElement("p"), { className: "muted", textContent: "Add symbols to config/watchlist.csv in the repo." }));
+  const today = new Date().toISOString().slice(0, 10), wk = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const up = state.calendar.meetings.filter((m) => m.date >= today && m.date <= wk && /result/i.test((m.purpose || "") + (m.description || "")));
+  $("#up").append(table(up, [{ key: "date", label: "Date" }, { key: "symbol", label: "Stock", render: (r) => stockLink(r.symbol) },
+    { key: "purpose", label: "Purpose", wrap: true }], { sortKey: "date", dir: 1, limit: 30 }));
+  const withRet = S.filter((s) => isNum(s.ret_1d));
+  const moverCols = [{ key: "symbol", label: "Stock", render: (r) => stockLink(r.symbol) }, { key: "name", label: "Name" },
+    numCol("price", "Price", 2), { key: "ret_1d", label: "1D", num: true, render: (r) => pct(r.ret_1d, 2) }];
+  $("#gain").append(table(withRet.filter((s) => s.ret_1d > 0), moverCols, { sortKey: "ret_1d", dir: -1, limit: 10 }));
+  $("#lose").append(table(withRet.filter((s) => s.ret_1d < 0), moverCols, { sortKey: "ret_1d", dir: 1, limit: 10 }));
+  heatmap($("#heat"), S);
+}
+
+function heatmap(el, S) {
+  const byInd = {};
+  S.filter((s) => isNum(s.mcap_cr) && isNum(s.ret_1d)).forEach((s) => {
+    const k = s.industry || "Other";
+    // dark ink on pale (near-flat) tiles, white only on strongly coloured ones
+    const strong = Math.abs(s.ret_1d) >= 2.5;
+    (byInd[k] = byInd[k] || []).push({ name: s.symbol, value: [s.mcap_cr, s.ret_1d], full: s.name,
+      label: { color: strong ? "#ffffff" : css("--ink") } });
+  });
+  const data = Object.entries(byInd).map(([k, ch]) => ({ name: k, children: ch }));
+  const c = chart(el, {
+    tooltip: { formatter: (p) => p.data && p.data.value && Array.isArray(p.data.value)
+      ? `<b>${esc(p.name)}</b> ${esc(p.data.full || "")}<br>Move: ${fmt(p.data.value[1], 2, "%")}<br>Mcap: ₹${fmt(p.data.value[0], 0)} Cr` : esc(p.name) },
+    visualMap: { show: false, dimension: 1, min: -4, max: 4, inRange: { color: [css("--div-neg"), css("--div-mid"), css("--div-pos")] } },
+    series: [{
+      type: "treemap", data, roam: false, nodeClick: false, breadcrumb: { show: false }, width: "100%", height: "100%",
+      visualDimension: 1, leafDepth: 2,
+      levels: [
+        { itemStyle: { borderColor: css("--surface"), borderWidth: 2, gapWidth: 2 }, upperLabel: { show: true, height: 18, color: css("--ink"), backgroundColor: "transparent" } },
+        { itemStyle: { borderColor: css("--surface"), borderWidth: 1, gapWidth: 1 } },
+      ],
+      upperLabel: { show: true, height: 18, color: css("--ink") },
+      label: { show: true, formatter: (p) => `${p.name}\n${fmt(p.value[1], 1)}%`, fontSize: 11 },
+    }],
+  });
+  c.on("click", (p) => { if (p.data && Array.isArray(p.data.value)) location.hash = `#/stock/${p.name}`; });
+}
+
+// ---------------- stock page
+async function stockPage(sym) {
+  const s = state.bySym[sym];
+  if (!s) { app.innerHTML = `<p class="err">Unknown symbol ${esc(sym)}.</p>`; return; }
+  let d = {};
+  try { d = await getJSON(`data/stocks/${encodeURIComponent(sym)}.json`); } catch (e) { /* page still renders summary */ }
+  const flags = s.flags || [];
+  app.innerHTML = `
+    <div class="row"><div><h1>${esc(s.symbol)} <span class="muted" style="font-weight:400">${esc(s.name || "")}</span></h1>
+      <span class="pill">${esc(s.industry || "—")}</span> ${tracked().has(sym) ? '<span class="pill">★ Watchlist</span>' : ""}</div></div>
+    <div class="tiles">
+      <div class="tile"><div class="label">Price</div><div class="value">₹${fmt(s.price, 2)}</div><div class="delta">${pct(s.ret_1d, 2)} today</div></div>
+      <div class="tile"><div class="label">Market cap</div><div class="value">₹${fmt(s.mcap_cr, 0)} Cr</div></div>
+      <div class="tile"><div class="label">P/E (TTM)</div><div class="value">${fmt(s.pe)}</div><div class="delta">5Y median ${fmt(s.pe_5y_median)}</div></div>
+      <div class="tile"><div class="label">ROCE / ROE</div><div class="value">${fmt(s.roce_pct, 1, "%")}</div><div class="delta">ROE ${fmt(s.roe_pct, 1, "%")}</div></div>
+      <div class="tile"><div class="label">Overall score</div><div class="value">${fmt(s.score_overall, 0)}</div><div class="delta">0–100 vs peers</div></div>
+      <div class="tile"><div class="label">Red flags</div><div class="value">${flags.length}</div></div>
+    </div>
+    <div class="tabs" id="tabs">${["Overview", "Financials", "Ownership", "News & filings", "Valuation", "Peers", "Alerts"].map((t, i) =>
+      `<button data-t="${i}" class="${i ? "" : "active"}">${t}</button>`).join("")}</div>
+    <div id="tab"></div>`;
+  const tabs = [() => tabOverview(s, d), () => tabFin(d), () => tabOwn(d), () => tabNews(d), () => tabVal(s, d), () => tabPeers(s), () => tabAlerts(d)];
+  $("#tabs").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    $("#tabs").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+    disposeCharts();
+    tabs[+b.dataset.t]();
+  }));
+  tabs[0]();
+}
+
+function peerPct(s, key) {
+  const peers = state.summary.stocks.filter((x) => s.industry ? x.industry === s.industry : true).map((x) => x[key]).filter(isNum);
+  if (!isNum(s[key]) || peers.length < 3) return null;
+  return peers.filter((x) => x < s[key]).length / peers.length * 100;
+}
+
+function tabOverview(s, d) {
+  const T = $("#tab");
+  const flags = s.flags || [];
+  T.innerHTML = `
+    <div class="card"><div class="row"><h2 style="margin:0">Price</h2><span class="muted small">Close with 50 / 200-day moving averages · drag the slider to zoom</span></div>
+      <div id="pc" class="chart"></div><div id="vc" class="chart xs"></div></div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><h2>Scores</h2><p class="muted small">0–100 percentile vs industry peers</p><div id="sc" class="chart sm"></div></div>
+      <div class="card"><h2>Red flags</h2>${flags.length ? `<div class="flag-box"><ul class="flags">${flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>`
+        : '<div class="ok-box">No red flags detected by the automated checks.</div>'}
+        <h3>Quick facts</h3>
+        <div class="small">52W range ₹${fmt(s.low_52w, 2)} – ₹${fmt(s.high_52w, 2)} · from high ${fmt(s.dist_52wh_pct, 1, "%")}<br>
+        Returns: 1M ${pct(s.ret_1m)} · 6M ${pct(s.ret_6m)} · 12M ${pct(s.ret_12m)}<br>
+        TTM revenue ₹${fmt(s.ttm_revenue_cr, 0)} Cr · TTM profit ₹${fmt(s.ttm_profit_cr, 0)} Cr</div></div>
+    </div>
+    <div class="grid g2" style="margin-top:16px" id="groups"></div>`;
+  if (d.prices && d.prices.length) priceChart($("#pc"), $("#vc"), d.prices);
+  else $("#pc").outerHTML = '<p class="muted">No price history.</p>';
+  const keys = [["Quality", "score_quality"], ["Growth", "score_growth"], ["Value", "score_value"], ["Momentum", "score_momentum"],
+    ["Safety", "score_safety"], ["Governance", "score_governance"], ["Sentiment", "score_sentiment"]].filter(([, k]) => isNum(s[k]));
+  chart($("#sc"), {
+    grid: { left: 90, right: 40, top: 6, bottom: 20 },
+    xAxis: { type: "value", min: 0, max: 100, ...axisStyle() },
+    yAxis: { type: "category", data: keys.map((k) => k[0]).reverse(), ...axisStyle(), splitLine: { show: false } },
+    tooltip: { trigger: "item", formatter: (p) => `${p.name}: <b>${fmt(p.value, 0)}</b>` },
+    series: [{ type: "bar", data: keys.map((k) => s[k[1]]).reverse(), barWidth: 12, itemStyle: { color: css("--s1"), borderRadius: [0, 4, 4, 0] },
+      label: { show: true, position: "right", color: css("--ink"), formatter: (p) => fmt(p.value, 0) } }],
+  });
+  const G = $("#groups");
+  Object.entries(state.summary.metric_groups).forEach(([g, items]) => {
+    const rows = items.filter(([, k]) => isNum(s[k])).map(([lab, k, dd, suf]) => ({ m: lab, v: fmt(s[k], dd, suf), p: peerPct(s, k) }));
+    if (!rows.length) return;
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<h2>${esc(g)}</h2>`;
+    card.append(table(rows, [{ key: "m", label: "Metric" }, { key: "v", label: "Value", num: true, sort: () => 0 },
+      { key: "p", label: "Peer percentile", num: true, render: (r) => (isNum(r.p) ? scoreBar(r.p) : "—") }]));
+    G.append(card);
+  });
+}
+
+function sma(arr, n) {
+  const out = []; let sum = 0;
+  arr.forEach((v, i) => { sum += v; if (i >= n) sum -= arr[i - n]; out.push(i >= n - 1 ? +(sum / n).toFixed(2) : null); });
+  return out;
+}
+function priceChart(el, vel, prices) {
+  const dates = prices.map((p) => p[0]), close = prices.map((p) => p[4]), vol = prices.map((p) => p[5]);
+  const start = Math.max(0, 100 - (252 / prices.length) * 100);
+  const c = chart(el, {
+    grid: { left: 56, right: 16, top: 30, bottom: 50 },
+    legend: { top: 0, right: 0, textStyle: { color: css("--ink-2") }, data: ["Close", "50-DMA", "200-DMA"] },
+    tooltip: { trigger: "axis", axisPointer: { type: "cross", label: { backgroundColor: css("--ink-2") } },
+      valueFormatter: (v) => (isNum(v) ? "₹" + fmt(v, 2) : "—") },
+    xAxis: { type: "category", data: dates, boundaryGap: false, ...axisStyle(), splitLine: { show: false } },
+    yAxis: { type: "value", scale: true, ...axisStyle() },
+    dataZoom: [{ type: "inside", start, end: 100 }, { type: "slider", start, end: 100, height: 18, bottom: 6 }],
+    series: [
+      { name: "Close", type: "line", data: close, showSymbol: false, lineStyle: { width: 2, color: css("--s1") }, itemStyle: { color: css("--s1") } },
+      { name: "50-DMA", type: "line", data: sma(close, 50), showSymbol: false, lineStyle: { width: 1.5, color: css("--s2") }, itemStyle: { color: css("--s2") } },
+      { name: "200-DMA", type: "line", data: sma(close, 200), showSymbol: false, lineStyle: { width: 1.5, color: css("--s3") }, itemStyle: { color: css("--s3") } },
+    ],
+  });
+  const v = chart(vel, {
+    grid: { left: 56, right: 16, top: 6, bottom: 20 },
+    tooltip: { trigger: "axis", valueFormatter: (x) => fmt(x, 0) },
+    xAxis: { type: "category", data: dates, ...axisStyle(), axisLabel: { show: false } },
+    yAxis: { type: "value", ...axisStyle(), axisLabel: { color: css("--ink-2"), formatter: (x) => (x >= 1e6 ? (x / 1e6).toFixed(0) + "M" : x >= 1e3 ? (x / 1e3).toFixed(0) + "K" : x) } },
+    dataZoom: [{ type: "inside", start, end: 100 }],
+    series: [{ name: "Volume", type: "bar", data: vol, itemStyle: { color: css("--axis") } }],
+  });
+  if (window.echarts) echarts.connect([c, v]);
+}
+
+const FIN_ORDER = ["revenue", "total_income", "other_income", "cogs", "gross_profit", "staff_cost", "sga", "total_expense", "ebitda", "depreciation",
+  "ebit", "operating_income", "interest_expense", "pbt", "tax", "net_income", "eps", "total_assets", "current_assets", "cash", "receivables",
+  "inventory", "ppe", "total_liabilities", "current_liabilities", "payables", "total_debt", "equity", "retained_earnings", "working_capital",
+  "invested_capital", "cfo", "capex", "fcf", "dividends_paid", "shares", "gross_npa_pct", "net_npa_pct", "car_pct"];
+const NOT_MONEY = new Set(["eps", "gross_npa_pct", "net_npa_pct", "car_pct"]);
+function finTable(f) {
+  const items = FIN_ORDER.filter((k) => f.items[k]).concat(Object.keys(f.items).filter((k) => !FIN_ORDER.includes(k)));
+  const head = `<tr><th>₹ Cr</th>${f.periods.map((p) => `<th class="num">${esc(p)}</th>`).join("")}</tr>`;
+  const body = items.map((k) => `<tr><td>${esc(k.replace(/_/g, " "))}${k === "shares" ? " (Cr)" : ""}</td>${f.items[k].map((v) =>
+    `<td class="num">${NOT_MONEY.has(k) ? fmt(v, 2) : fmt(isNum(v) ? v / 1e7 : null, k === "shares" ? 2 : 0)}</td>`).join("")}</tr>`).join("");
+  return `<div class="tbl-wrap"><table>${head}${body}</table></div>`;
+}
+function tabFin(d) {
+  const parts = [["fin_A", "Annual (Yahoo Finance, consolidated)"], ["fin_Q", "Quarterly (Yahoo Finance)"], ["fin_QN", "Quarterly — NSE XBRL filings"]]
+    .filter(([k]) => d[k]).map(([k, t]) => `<div class="card" style="margin-bottom:16px"><h2>${t}</h2>${finTable(d[k])}</div>`);
+  $("#tab").innerHTML = parts.join("") || '<p class="muted">No financial statements available.</p>';
+}
+
+function tabOwn(d) {
+  const T = $("#tab");
+  T.innerHTML = `<div class="grid g2"><div class="card"><h2>Promoter holding %</h2><div id="ph" class="chart sm"></div></div>
+    <div class="card"><h2>Promoter pledge disclosures</h2><div id="pl"></div></div></div>
+    <div class="card" style="margin-top:16px"><h2>Insider (PIT) trades</h2><div id="it"></div></div>
+    <div class="card" style="margin-top:16px"><h2>Bulk / block deals</h2><div id="dl"></div></div>`;
+  const sh = (d.shareholding || []).filter((r) => isNum(r.promoter_pct));
+  const parseD = (x) => { const t = Date.parse(x); return isNaN(t) ? x : new Date(t).toISOString().slice(0, 10); };
+  sh.sort((a, b) => (parseD(a.date) > parseD(b.date) ? 1 : -1));
+  if (sh.length) chart($("#ph"), {
+    grid: { left: 44, right: 16, top: 10, bottom: 30 },
+    tooltip: { trigger: "axis", valueFormatter: (v) => fmt(v, 2, "%") },
+    xAxis: { type: "category", data: sh.map((r) => parseD(r.date)), ...axisStyle(), splitLine: { show: false } },
+    yAxis: { type: "value", scale: true, ...axisStyle() },
+    series: [{ name: "Promoter %", type: "line", data: sh.map((r) => r.promoter_pct), symbolSize: 8, lineStyle: { width: 2, color: css("--s1") }, itemStyle: { color: css("--s1") } }],
+  }); else $("#ph").outerHTML = '<p class="muted">No shareholding data.</p>';
+  $("#pl").append(table(d.pledges || [], [{ key: "broadcast", label: "Disclosed" }, numCol("promoter_pct", "Promoter %", 2), numCol("pledged_of_promoter", "% of promoter pledged", 2), numCol("pledged_of_total", "% of total", 2)]));
+  $("#it").append(table(d.insider || [], [{ key: "trade_date", label: "Date" }, { key: "person", label: "Person" }, { key: "category", label: "Category" },
+    { key: "side", label: "Side" }, numCol("qty", "Qty", 0), { key: "value", label: "Value ₹", num: true, render: (r) => fmt(r.value, 0) }, { key: "mode", label: "Mode" }], { sortKey: "trade_date" }));
+  $("#dl").append(table(d.deals || [], [{ key: "date", label: "Date" }, { key: "kind", label: "Type" }, { key: "client", label: "Client" }, { key: "side", label: "Side" }, numCol("qty", "Qty", 0), numCol("price", "Price", 2)], { sortKey: "date" }));
+}
+
+function tabNews(d) {
+  const T = $("#tab");
+  T.innerHTML = `<div class="grid g2"><div class="card"><h2>Exchange announcements</h2><div id="an"></div></div><div class="card"><h2>News</h2><div id="nw"></div></div></div>
+    <div class="card" style="margin-top:16px"><h2>Credit ratings</h2><div id="cr"></div></div>`;
+  const sent = (v) => (isNum(v) ? `<span class="${v > 0.05 ? "up" : v < -0.05 ? "down" : "muted"}">${fmt(v, 2)}</span>` : "—");
+  $("#an").append(table(d.announcements || [], [{ key: "dt", label: "Time" }, { key: "category", label: "Category", wrap: true },
+    { key: "event_type", label: "Event" }, { key: "sentiment", label: "Sent.", num: true, render: (r) => sent(r.sentiment) },
+    { key: "attachment", label: "", render: (r) => (r.attachment ? `<a href="${esc(r.attachment)}" target="_blank" rel="noopener">PDF ↗</a>` : "") }], { sortKey: "dt" }));
+  $("#nw").append(table(d.news || [], [{ key: "published", label: "Time" }, { key: "title", label: "Headline", wrap: true, render: (r) => `<a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.title)}</a>` },
+    { key: "source", label: "Source" }, { key: "sentiment", label: "Sent.", num: true, render: (r) => sent(r.sentiment) }], { sortKey: "published" }));
+  $("#cr").append(table(d.ratings || [], [{ key: "date", label: "Date" }, { key: "agency", label: "Agency" }, { key: "rating", label: "Rating", wrap: true }, { key: "action", label: "Action" }, { key: "outlook", label: "Outlook" }], { sortKey: "date" }));
+}
+
+function tabVal(s, d) {
+  const T = $("#tab");
+  T.innerHTML = `<div class="tiles">
+      <div class="tile"><div class="label">P/E now</div><div class="value">${fmt(s.pe)}</div></div>
+      <div class="tile"><div class="label">5Y median P/E</div><div class="value">${fmt(s.pe_5y_median)}</div><div class="delta">now ${fmt(s.pe_vs_median_pct, 0, "%")} vs median</div></div>
+      <div class="tile"><div class="label">Percentile in own history</div><div class="value">${fmt(s.pe_percentile_hist, 0, "%")}</div></div>
+      <div class="tile"><div class="label">Implied FCF growth</div><div class="value">${fmt(s.implied_growth_pct, 1, "%")}</div><div class="delta">reverse DCF</div></div>
+    </div>
+    <div class="card"><h2>Historical P/E band</h2><p class="muted small">Monthly price ÷ last reported annual EPS (known ~60 days after year-end)</p><div id="pe" class="chart"></div></div>
+    <div class="card" style="margin-top:16px"><h2>Fair-value sanity checks</h2>
+      <p>Graham number: <b>₹${fmt(s.graham_number, 0)}</b> (${fmt(s.graham_upside_pct, 0, "%")} vs price) ·
+      DCF value (10-yr fade, 12% discount, 5% terminal): <b>₹${fmt(s.dcf_value, 0)}</b> (${fmt(s.dcf_upside_pct, 0, "%")})</p>
+      <p class="muted small">Simple, transparent models — a sanity check, not a target price.</p></div>`;
+  const band = (d.pe_band || []).filter((r) => isNum(r[1]));
+  if (band.length < 6) { $("#pe").outerHTML = '<p class="muted">Not enough history for a P/E band.</p>'; return; }
+  const vals = band.map((r) => r[1]).slice().sort((a, b) => a - b), median = vals[Math.floor(vals.length / 2)];
+  chart($("#pe"), {
+    grid: { left: 44, right: 70, top: 16, bottom: 30 },
+    tooltip: { trigger: "axis", valueFormatter: (v) => fmt(v, 1) + "×" },
+    xAxis: { type: "category", data: band.map((r) => r[0]), boundaryGap: false, ...axisStyle(), splitLine: { show: false } },
+    yAxis: { type: "value", scale: true, ...axisStyle() },
+    series: [{ name: "P/E", type: "line", data: band.map((r) => r[1]), showSymbol: false, lineStyle: { width: 2, color: css("--s1") }, itemStyle: { color: css("--s1") },
+      markLine: { symbol: "none", lineStyle: { color: css("--ink-2"), type: "dashed" }, label: { color: css("--ink-2"), formatter: `median ${fmt(median, 1)}×` }, data: [{ yAxis: median }] } }],
+  });
+}
+
+function tabPeers(s) {
+  const peers = state.summary.stocks.filter((x) => (s.industry ? x.industry === s.industry : true));
+  const T = $("#tab");
+  T.innerHTML = `<div class="card"><h2>Peers — ${esc(s.industry || "universe")}</h2><div id="pt"></div></div>`;
+  $("#pt").append(table(peers, [{ key: "symbol", label: "Stock", render: (r) => (r.symbol === s.symbol ? `<b>${stockLink(r.symbol)}</b>` : stockLink(r.symbol)) },
+    { key: "name", label: "Name" }, numCol("mcap_cr", "Mcap ₹Cr", 0), numCol("pe", "P/E"), numCol("pb", "P/B", 2), numCol("roce_pct", "ROCE %"), numCol("roe_pct", "ROE %"),
+    numCol("rev_cagr_3y_pct", "Sales CAGR 3Y %"), numCol("debt_equity", "D/E", 2),
+    { key: "score_quality", label: "Quality", num: true, render: (r) => scoreBar(r.score_quality) },
+    { key: "score_value", label: "Value", num: true, render: (r) => scoreBar(r.score_value) },
+    { key: "score_overall", label: "Overall", num: true, render: (r) => scoreBar(r.score_overall) }], { sortKey: "mcap_cr", limit: 40 }));
+}
+function tabAlerts(d) {
+  $("#tab").innerHTML = (d.alerts || []).map(alertCard).join("") || '<p class="muted">No alerts in the last 6 months.</p>';
+}
+
+// ---------------- screener
+function compileFormula(formula) {
+  const A = state.summary.aliases;
+  const fields = new Set(Object.keys(state.summary.stocks[0] || {}));
+  let expr = formula;
+  Object.keys(A).sort((a, b) => b.length - a.length).forEach((alias) => {
+    const rx = new RegExp(`(?<![\\w"])${alias.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?![\\w"])`, "gi");
+    expr = expr.replace(rx, `v("${A[alias]}")`);
+  });
+  expr = expr.split(/(v\("[a-z0-9_]+"\))/).map((part, i) => {
+    if (i % 2) return part;
+    return part.replace(/\bAND\b/gi, " && ").replace(/\bOR\b/gi, " || ").replace(/\bNOT\b/gi, " ! ")
+      .replace(/\b([a-z_][a-z0-9_]*)\b/g, (w) => {
+        if (!fields.has(w)) throw new Error(`Unknown field: ${w}`);
+        return `v("${w}")`;
+      })
+      .replace(/(?<![<>=!])=(?!=)/g, "==");
+  }).join("");
+  const stripped = expr.replace(/v\("[a-z0-9_]+"\)/g, "");
+  if (!/^[\s\d.()<>=!&|+\-*/]*$/.test(stripped)) throw new Error("Formula contains unsupported characters");
+  // eslint-disable-next-line no-new-func
+  const fn = new Function("v", `return (${expr});`);
+  return (row) => fn((k) => (isNum(row[k]) ? row[k] : NaN));
+}
+function screener() {
+  const P = state.summary.presets;
+  const saved = (() => { try { return localStorage.getItem("screen") || ""; } catch (e) { return ""; } })();
+  app.innerHTML = `<h1>Screener</h1>
+    <div class="card"><div class="row"><label>Preset <select id="preset"><option value="">(custom)</option>${Object.keys(P).map((k) => `<option>${esc(k)}</option>`).join("")}</select></label>
+      <button id="run">Run</button><button id="csv" class="ghost">Export CSV</button><span id="count" class="muted"></span></div>
+      <textarea id="formula" rows="2">${esc(saved || "ROCE > 20 AND Debt/Equity < 0.5 AND Sales CAGR 3Y > 15 AND Pledge = 0")}</textarea>
+      <details style="margin-top:8px"><summary>Available fields &amp; syntax</summary><p class="small">${Object.keys(state.summary.aliases).sort().map((a) => `<code>${esc(a)}</code>`).join(", ")}</p>
+      <p class="small muted">Operators: &gt; &lt; &gt;= &lt;= = !=, AND, OR, NOT, parentheses. Raw metric names (e.g. roce_pct) also work. Saved screens with alerts live in the Python app / database.</p></details>
+      <div id="ferr" class="err"></div></div>
+    <div class="card" style="margin-top:16px"><div id="res"></div></div>`;
+  let lastRows = [];
+  const cols = [{ key: "symbol", label: "Stock", render: (r) => stockLink(r.symbol) }, { key: "name", label: "Name" }, { key: "industry", label: "Industry" },
+    numCol("price", "Price", 2), numCol("mcap_cr", "Mcap ₹Cr", 0), numCol("pe", "P/E"), numCol("roce_pct", "ROCE %"), numCol("roe_pct", "ROE %"),
+    numCol("rev_cagr_3y_pct", "Sales CAGR 3Y %"), numCol("debt_equity", "D/E", 2), numCol("pledge_pct", "Pledge %", 1), numCol("piotroski", "F-score", 0),
+    numCol("red_flag_count", "Flags", 0), { key: "score_overall", label: "Overall", num: true, render: (r) => scoreBar(r.score_overall) }];
+  function run() {
+    const f = $("#formula").value;
+    try { localStorage.setItem("screen", f); } catch (e) { /* storage unavailable */ }
+    $("#ferr").textContent = "";
+    try {
+      const test = compileFormula(f);
+      lastRows = state.summary.stocks.filter((r) => { try { return !!test(r); } catch (e) { return false; } });
+      $("#count").textContent = `${lastRows.length} stocks match`;
+      $("#res").innerHTML = "";
+      $("#res").append(table(lastRows, cols, { sortKey: "score_overall" }));
+    } catch (e) { $("#ferr").textContent = "Formula error: " + e.message; }
+  }
+  $("#preset").addEventListener("change", (e) => { if (P[e.target.value]) { $("#formula").value = P[e.target.value]; run(); } });
+  $("#run").addEventListener("click", run);
+  $("#formula").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
+  $("#csv").addEventListener("click", () => {
+    const keys = ["symbol", "name", "industry", "price", "mcap_cr", "pe", "roce_pct", "roe_pct", "rev_cagr_3y_pct", "debt_equity", "pledge_pct", "piotroski", "red_flag_count", "score_overall"];
+    const csv = [keys.join(",")].concat(lastRows.map((r) => keys.map((k) => JSON.stringify(r[k] ?? "")).join(","))).join("\n");
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "screen.csv" });
+    a.click();
+  });
+  run();
+}
+
+// ---------------- alerts
+async function alertsPage() {
+  state.alerts = state.alerts || (await getJSON("data/alerts.json"));
+  const all = state.alerts.alerts, cats = [...new Set(all.map((a) => a.category).filter(Boolean))].sort();
+  app.innerHTML = `<h1>Alerts</h1>
+    <div class="card"><div class="row">
+      <label><input type="checkbox" value="P1" class="pri" checked> P1</label><label><input type="checkbox" value="P2" class="pri" checked> P2</label><label><input type="checkbox" value="P3" class="pri"> P3</label>
+      <select id="cat"><option value="">All categories</option>${cats.map((c) => `<option>${esc(c)}</option>`).join("")}</select>
+      <select id="days"><option value="1">Last 24 h</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option></select>
+      <label><input type="checkbox" id="mine"> Only my watchlist</label><span id="ac" class="muted"></span></div></div>
+    <div class="grid g2" style="margin-top:16px"><div id="feed"></div>
+    <div><div class="card"><h2>Alert outcome tracking</h2><p class="muted small">Average price move after each type of alert — prune rules whose alerts aren't useful.</p><div id="out"></div></div></div></div>`;
+  function draw() {
+    const pr = new Set([...document.querySelectorAll(".pri:checked")].map((x) => x.value));
+    const cat = $("#cat").value, days = +$("#days").value, mine = $("#mine").checked, tr = tracked();
+    const cut = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const f = all.filter((a) => pr.has(a.priority) && (!cat || a.category === cat) && a.created_at >= cut && (!mine || tr.has(a.symbol)));
+    $("#ac").textContent = `${f.length} alerts`;
+    $("#feed").innerHTML = f.slice(0, 150).map(alertCard).join("") || '<p class="muted">No alerts match.</p>';
+  }
+  app.querySelectorAll("input, select").forEach((el) => el.addEventListener("change", draw));
+  draw();
+  $("#out").append(state.alerts.outcomes.length ? table(state.alerts.outcomes, [{ key: "rule", label: "Rule" }, numCol("count", "Alerts", 0),
+    { key: "ret_1d", label: "1D", num: true, render: (r) => pct(r.ret_1d, 2) }, { key: "ret_1m", label: "1M", num: true, render: (r) => pct(r.ret_1m) },
+    { key: "ret_3m", label: "3M", num: true, render: (r) => pct(r.ret_3m) }], { sortKey: "count" })
+    : Object.assign(document.createElement("p"), { className: "muted", textContent: "Outcomes appear once alerts are at least a day old." }));
+}
+
+// ---------------- compare
+async function compare(query) {
+  const pre = (new URLSearchParams(query).get("s") || [...tracked()].slice(0, 3).join(",")).split(",").filter((s) => state.bySym[s]).slice(0, 5);
+  app.innerHTML = `<h1>Compare</h1><div class="card"><div class="row">
+      ${[0, 1, 2, 3, 4].map((i) => `<input class="cmp" list="symbols" placeholder="Stock ${i + 1}" value="${esc(pre[i] || "")}" style="width:150px">`).join("")}
+      <button id="go">Compare</button></div></div>
+    <div class="card" style="margin-top:16px"><h2>1-year performance (rebased to 100)</h2><div id="rc" class="chart"></div></div>
+    <div class="card" style="margin-top:16px"><div id="ct"></div></div>`;
+  $("#go").addEventListener("click", () => {
+    const s = [...document.querySelectorAll(".cmp")].map((x) => x.value.trim().toUpperCase()).filter((x) => state.bySym[x]);
+    location.hash = `#/compare?s=${s.join(",")}`;
+  });
+  if (!pre.length) return;
+  const rows = [];
+  Object.entries(state.summary.metric_groups).forEach(([g, items]) => items.forEach(([lab, k, dd, suf]) => {
+    if (pre.some((s) => isNum(state.bySym[s][k]))) rows.push({ g, m: lab, ...Object.fromEntries(pre.map((s) => [s, fmt(state.bySym[s][k], dd, suf)])) });
+  }));
+  [["Quality", "score_quality"], ["Growth", "score_growth"], ["Value", "score_value"], ["Momentum", "score_momentum"], ["Safety", "score_safety"],
+    ["Governance", "score_governance"], ["Overall", "score_overall"]].forEach(([lab, k]) =>
+    rows.push({ g: "Scores", m: lab, ...Object.fromEntries(pre.map((s) => [s, fmt(state.bySym[s][k], 0)])) }));
+  $("#ct").append(table(rows, [{ key: "g", label: "Group" }, { key: "m", label: "Metric" }, ...pre.map((s) => ({ key: s, label: s, num: true, sort: () => 0 }))]));
+  const det = await Promise.all(pre.map((s) => getJSON(`data/stocks/${encodeURIComponent(s)}.json`).catch(() => ({}))));
+  const cut = new Date(Date.now() - 366 * 86400000).toISOString().slice(0, 10);
+  const slots = ["--s1", "--s2", "--s3", "--s4", "--s5"];
+  const series = det.map((d, i) => {
+    const p = (d.prices || []).filter((r) => r[0] >= cut && isNum(r[4]));
+    const base = p.length ? p[0][4] : null;
+    return { name: pre[i], type: "line", showSymbol: false, data: p.map((r) => [r[0], base ? +(r[4] / base * 100).toFixed(2) : null]),
+      lineStyle: { width: 2, color: css(slots[i]) }, itemStyle: { color: css(slots[i]) },
+      endLabel: { show: true, formatter: "{a}", color: css("--ink") }, labelLayout: { moveOverlap: "shiftY" } };
+  });
+  chart($("#rc"), {
+    grid: { left: 44, right: 90, top: 30, bottom: 30 }, legend: { top: 0, textStyle: { color: css("--ink-2") } },
+    tooltip: { trigger: "axis", valueFormatter: (v) => fmt(v, 1) },
+    xAxis: { type: "time", ...axisStyle(), splitLine: { show: false } }, yAxis: { type: "value", scale: true, ...axisStyle() }, series,
+  });
+}
+
+// ---------------- calendar / learn
+async function calendarPage() {
+  state.calendar = state.calendar || (await getJSON("data/calendar.json"));
+  app.innerHTML = `<h1>Calendar</h1><div class="row"><label><input type="checkbox" id="mine"> Only my watchlist</label></div>
+    <div class="grid g2"><div class="card"><h2>Board meetings / results dates</h2><div id="bm"></div></div>
+    <div class="card"><h2>Dividends, splits, bonuses, buybacks</h2><div id="ca"></div></div></div>`;
+  function draw() {
+    const mine = $("#mine").checked, tr = tracked(), keep = (r) => !mine || tr.has(r.symbol);
+    $("#bm").innerHTML = ""; $("#ca").innerHTML = "";
+    $("#bm").append(table(state.calendar.meetings.filter(keep), [{ key: "date", label: "Date" }, { key: "symbol", label: "Stock", render: (r) => stockLink(r.symbol) }, { key: "purpose", label: "Purpose", wrap: true }], { sortKey: "date", dir: 1, limit: 300 }));
+    $("#ca").append(table(state.calendar.actions.filter(keep), [{ key: "ex_date", label: "Ex-date" }, { key: "record_date", label: "Record" }, { key: "symbol", label: "Stock", render: (r) => stockLink(r.symbol) }, { key: "subject", label: "Action", wrap: true }], { sortKey: "ex_date", dir: 1, limit: 300 }));
+  }
+  $("#mine").addEventListener("change", draw);
+  draw();
+}
+function learn() {
+  const G = state.summary.glossary, F = state.summary.freshness || {};
+  app.innerHTML = `<h1>Learn</h1><div class="card">${Object.entries(G).map(([k, v]) => `<p><b>${esc(k)}</b> — ${esc(v)}</p>`).join("")}</div>
+    <div class="card" style="margin-top:16px"><h2>Data freshness</h2><div id="fr"></div>
+    <p class="small muted">Sources (all free): NSE public APIs &amp; archives, Yahoo Finance, news RSS (Economic Times, Mint, Business Standard, Business Line, RBI, Google News). Updated automatically by GitHub Actions.</p></div>`;
+  $("#fr").append(table(Object.entries(F).map(([k, v]) => ({ k, v })), [{ key: "k", label: "Source" }, { key: "v", label: "Last updated" }], { sortKey: "k", dir: 1 }));
+}
+
+// ---------------------------------------------------------------- router
+async function route() {
+  disposeCharts();
+  const h = location.hash.replace(/^#/, "") || "/";
+  const [path, query] = h.split("?");
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + path || (path === "/" && a.getAttribute("href") === "#/")));
+  try {
+    await load();
+    if (path.startsWith("/stock/")) await stockPage(decodeURIComponent(path.slice(7)).toUpperCase());
+    else if (path === "/screener") screener();
+    else if (path === "/alerts") await alertsPage();
+    else if (path === "/compare") await compare(query || "");
+    else if (path === "/calendar") await calendarPage();
+    else if (path === "/learn") learn();
+    else await dashboard();
+    window.scrollTo(0, 0);
+  } catch (e) {
+    app.innerHTML = `<p class="err">Could not load data: ${esc(e.message)}</p><p class="muted">The site data is generated by the GitHub Actions workflow; it appears after the first successful run.</p>`;
+  }
+}
+window.addEventListener("hashchange", route);
+$("#search").addEventListener("change", (e) => {
+  const v = e.target.value.trim().toUpperCase();
+  if (state.bySym[v]) { location.hash = `#/stock/${v}`; e.target.value = ""; }
+});
+(function theme() {
+  let t = null;
+  try { t = localStorage.getItem("theme"); } catch (e) { /* ignore */ }
+  if (t) document.documentElement.dataset.theme = t;
+  $("#theme").addEventListener("click", () => {
+    const dark = document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+    const next = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch (e) { /* ignore */ }
+    route();
+  });
+})();
+route();

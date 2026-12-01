@@ -12,6 +12,7 @@
   hold SYMBOL QTY AVG_PRICE      add a portfolio holding
   status           data freshness per source
   sync-config      load config/watchlist.csv + config/portfolio.csv into the DB
+  export-site      write site/data/*.json for the GitHub Pages frontend
 """
 import logging
 import sys
@@ -198,6 +199,9 @@ def main(argv=None):
         status()
     elif cmd == "sync-config":
         sync_config()
+    elif cmd == "export-site":
+        from . import export_site
+        export_site.export()
     elif cmd == "has-data":  # exit code 0 if the database already has computed data
         ok = db.has_data()
         print("database:", "PostgreSQL" if db.IS_PG else "SQLite", "| has data:", ok)

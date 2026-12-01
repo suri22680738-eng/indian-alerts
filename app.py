@@ -10,6 +10,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from stockalert import db, metrics, screener
+from stockalert.catalog import GLOSSARY, METRIC_GROUPS
 from stockalert.config import RULES_PATH, load_rules
 
 st.set_page_config(page_title="Stock Intelligence", page_icon="📈", layout="wide")
@@ -124,32 +125,6 @@ def dashboard():
         st.plotly_chart(fig, width="stretch")
 
 
-METRIC_GROUPS = {
-    "Valuation": [("P/E (TTM)", "pe", 1, ""), ("P/B", "pb", 2, ""), ("EV/EBITDA", "ev_ebitda", 1, ""), ("EV/Sales", "ev_sales", 2, ""),
-                  ("PEG", "peg", 2, ""), ("Earnings yield", "earnings_yield_pct", 1, "%"), ("Dividend yield", "dividend_yield_pct", 2, "%"),
-                  ("FCF yield", "fcf_yield_pct", 1, "%"), ("P/E 5Y median", "pe_5y_median", 1, ""), ("P/E vs median", "pe_vs_median_pct", 0, "%"),
-                  ("Graham number", "graham_number", 0, ""), ("DCF value", "dcf_value", 0, ""), ("Implied FCF growth", "implied_growth_pct", 1, "%")],
-    "Profitability": [("ROE", "roe_pct", 1, "%"), ("ROCE", "roce_pct", 1, "%"), ("ROIC", "roic_pct", 1, "%"), ("ROA", "roa_pct", 1, "%"),
-                      ("Gross margin", "gross_margin_pct", 1, "%"), ("EBITDA margin", "ebitda_margin_pct", 1, "%"),
-                      ("Operating margin", "op_margin_pct", 1, "%"), ("Net margin", "net_margin_pct", 1, "%"), ("OPM std-dev", "op_margin_std", 1, "")],
-    "Growth": [("Sales YoY", "rev_growth_yoy_pct", 1, "%"), ("Sales CAGR 3Y", "rev_cagr_3y_pct", 1, "%"), ("Profit CAGR 3Y", "profit_cagr_3y_pct", 1, "%"),
-               ("EPS CAGR 3Y", "eps_cagr_3y_pct", 1, "%"), ("Book value CAGR", "bv_cagr_pct", 1, "%"), ("Growth consistency (yrs +)", "growth_consistency", 0, ""),
-               ("Sales YoY (last Q)", "rev_yoy_q_pct", 1, "%"), ("PAT YoY (last Q)", "pat_yoy_q_pct", 1, "%")],
-    "Health": [("Debt/Equity", "debt_equity", 2, ""), ("Net debt/EBITDA", "net_debt_ebitda", 2, ""), ("Interest coverage", "interest_coverage", 1, "x"),
-               ("Current ratio", "current_ratio", 2, ""), ("Quick ratio", "quick_ratio", 2, ""), ("Altman Z (EM)", "altman_z_em", 2, "")],
-    "Cash flow": [("CFO (Cr)", "cfo_cr", 0, ""), ("CFO/PAT", "cfo_pat", 2, ""), ("CFO/EBITDA", "cfo_ebitda", 2, ""), ("FCF (Cr)", "fcf_cr", 0, ""),
-                  ("Capex intensity", "capex_intensity_pct", 1, "%"), ("Accruals ratio", "accruals_ratio", 3, "")],
-    "Efficiency": [("Debtor days", "debtor_days", 0, ""), ("Inventory days", "inventory_days", 0, ""), ("Payable days", "payable_days", 0, ""),
-                   ("Cash conversion cycle", "cash_conversion_cycle", 0, ""), ("Asset turnover", "asset_turnover", 2, ""), ("WC / Sales", "wc_to_sales_pct", 1, "%")],
-    "Ownership": [("Promoter %", "promoter_pct", 2, "%"), ("Promoter chg QoQ", "promoter_chg_qoq", 2, ""), ("Pledge (% promoter)", "pledge_pct", 2, "%"),
-                  ("Insider net 3M (Cr)", "insider_net_3m_cr", 2, ""), ("Insider net 12M (Cr)", "insider_net_12m_cr", 2, ""), ("Share dilution", "dilution_pct", 1, "%")],
-    "Market": [("Market cap (Cr)", "mcap_cr", 0, ""), ("ADTV (Cr)", "adtv_cr", 1, ""), ("Delivery % (20D)", "deliv_pct_20d", 1, "%"),
-               ("Return 1M", "ret_1m", 1, "%"), ("Return 6M", "ret_6m", 1, "%"), ("Return 12M", "ret_12m", 1, "%"), ("RS vs Nifty 12M", "rs_12m", 1, ""),
-               ("From 52W high", "dist_52wh_pct", 1, "%"), ("Volatility", "volatility_pct", 1, "%"), ("Beta", "beta", 2, "")],
-    "Models": [("Piotroski F", "piotroski", 0, "/9"), ("Beneish M", "beneish_m", 2, ""), ("Altman Z (EM)", "altman_z_em", 2, ""),
-               ("Magic formula rank", "magic_formula_rank", 0, ""), ("Graham criteria", "graham_criteria", 0, "/7")],
-    "Banking": [("Gross NPA", "gross_npa_pct", 2, "%"), ("Net NPA", "net_npa_pct", 2, "%"), ("Capital adequacy", "car_pct", 2, "%")],
-}
 
 
 def peer_pct(sym, col):
@@ -531,30 +506,6 @@ def calendar_page():
     st.dataframe(ca, hide_index=True, width="stretch")
 
 
-GLOSSARY = {
-    "P/E": "Price ÷ trailing-12-month earnings per share. Compare with the company's own 5-year median and with peers.",
-    "PEG": "P/E ÷ 3-year EPS growth (%). Below 1 = growth looks cheap; above 3 = expensive for its growth.",
-    "EV/EBITDA": "(Market cap + debt − cash) ÷ EBITDA. Capital-structure neutral valuation. Not used for banks.",
-    "Earnings yield": "EBIT ÷ EV (Greenblatt). Higher = cheaper.",
-    "ROE": "Net profit ÷ average shareholders' equity. DuPont splits it into margin × asset turnover × leverage.",
-    "ROCE": "EBIT ÷ (total assets − current liabilities). The core quality metric for non-financial businesses; > 15–20% is good.",
-    "Debt/Equity": "Total borrowings ÷ equity. < 0.5 is comfortable for most non-financial companies.",
-    "Interest coverage": "EBIT ÷ interest expense. < 2x is a warning.",
-    "CFO/PAT": "Operating cash flow ÷ net profit. Persistently < 0.7 means profits are not turning into cash.",
-    "Accruals ratio": "(PAT − CFO) ÷ total assets. High positive accruals are associated with lower earnings quality.",
-    "Debtor days": "Receivables ÷ sales × 365. Rising sharply can mean channel stuffing or weak collections.",
-    "Cash conversion cycle": "Debtor days + inventory days − payable days.",
-    "Piotroski F-score": "0–9 checklist of improving profitability, leverage, liquidity and efficiency. ≥ 7 is strong, ≤ 3 is weak.",
-    "Altman Z (EM)": "Emerging-market Altman score: 3.25 + 6.56·WC/TA + 3.26·RE/TA + 6.72·EBIT/TA + 1.05·Equity/Liabilities. < 4.15 distress, > 5.85 safe.",
-    "Beneish M-score": "8-variable model of earnings-manipulation probability. Above −1.78 = elevated risk.",
-    "Magic formula": "Greenblatt: rank by earnings yield + return on capital; buy the best combined ranks.",
-    "Graham number": "√(22.5 × EPS × book value per share) — Benjamin Graham's maximum fair price for a defensive investor.",
-    "Reverse DCF": "The FCF growth rate the current market cap implies (10-year fade, 12% discount, 5% terminal).",
-    "Promoter pledge": "% of promoter shares pledged to lenders. > 20%, or rising, is a red flag — falling prices can trigger forced selling.",
-    "ASM / GSM": "NSE surveillance frameworks for abnormal price moves / weak fundamentals. Higher margins and trade restrictions apply.",
-    "Scores": "Quality, Growth, Value, Momentum, Safety and Governance are 0–100 percentiles versus industry peers. Overall is a weighted blend you can change by profile.",
-    "Delivery %": "Share of traded volume actually delivered (not intraday). High delivery on a volume spike suggests real buying/selling.",
-}
 
 
 def learn_page():

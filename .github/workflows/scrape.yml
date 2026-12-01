@@ -19,6 +19,8 @@ on:
 
 permissions:
   contents: read
+  pages: write      # publish the frontend to GitHub Pages
+  id-token: write
 
 concurrency:
   group: stock-db    # never let two runs write the database at the same time
@@ -43,6 +45,8 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    outputs:
+      site: ${{ steps.site.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
 
@@ -108,6 +112,19 @@ jobs:
           if [ "$MODE" = "fundamentals" ]; then python -m stockalert.cli alerts && python -m stockalert.cli digest weekly; fi
           python -m stockalert.cli status
 
+      - name: Export website data
+        id: site
+        if: steps.mode.outputs.mode != 'digest'
+        run: |
+          python -m stockalert.cli export-site
+          if [ -f site/data/summary.json ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Upload website
+        if: steps.site.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
       - name: Compact database
         if: env.DATABASE_URL == '' && steps.mode.outputs.mode != 'digest' && always()
         run: |
@@ -119,3 +136,15 @@ jobs:
         with:
           path: data/stocks.db
           key: stocks-db-${{ github.run_id }}
+
+  deploy-site:
+    needs: run
+    if: needs.run.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Stock Intelligence</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23257de0'/><path d='M6 22l7-7 5 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">📈 Stock Intelligence</a>
+    <nav id="nav">
+      <a href="#/">Dashboard</a>
+      <a href="#/screener">Screener</a>
+      <a href="#/alerts">Alerts</a>
+      <a href="#/compare">Compare</a>
+      <a href="#/calendar">Calendar</a>
+      <a href="#/learn">Learn</a>
+    </nav>
+    <div class="tools">
+      <input id="search" list="symbols" placeholder="Search stock…" autocomplete="off" aria-label="Search stock">
+      <datalist id="symbols"></datalist>
+      <button id="theme" class="ghost" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+    </div>
+  </header>
+  <main id="app"><p class="muted">Loading…</p></main>
+  <footer class="foot">
+    <span id="asof"></span>
+    <span>Information only — not investment advice. Free public data (NSE, Yahoo Finance, news RSS); may be delayed or incomplete. Verify with the source filing.</span>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>
