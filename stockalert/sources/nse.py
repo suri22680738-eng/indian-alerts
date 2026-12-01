@@ -192,7 +192,7 @@ def large_deals():
 def results_comparison(symbol):
     """Last 5 quarters of results parsed from XBRL filings (values in Rs lakh)."""
     d = api(f"results-comparision?symbol={symbol}")
-    return (d or {}).get("resCmpData", [])
+    return (d or {}).get("resCmpData") or []
 
 
 def financial_results_list(symbol, period="Quarterly"):

@@ -155,7 +155,9 @@ def update_nse_results(symbols=None):
             log.warning("results %s: %s", s, e)
             continue
         rows = []
-        for q in data:
+        for q in data or []:
+            if not isinstance(q, dict):
+                continue
             pe = nse.iso(q.get("re_to_dt"))
             if not pe:
                 continue
