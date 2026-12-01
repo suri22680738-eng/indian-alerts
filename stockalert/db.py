@@ -228,7 +228,8 @@ def _pg_bulk(table, cols, rows, conflict_sql, returning=None):
     pk = PKS[table]
     try:
         with raw.cursor() as cur:
-            cur.execute(f"CREATE TEMP TABLE _bulk (LIKE {table}) ON COMMIT DROP")
+            # only the columns being written, no constraints (e.g. alerts.id is generated on the final insert)
+            cur.execute(f"CREATE TEMP TABLE _bulk ON COMMIT DROP AS SELECT {','.join(cols)} FROM {table} WITH NO DATA")
             with cur.copy(f"COPY _bulk ({','.join(cols)}) FROM STDIN") as cp:
                 for r in rows:
                     cp.write_row(r)
