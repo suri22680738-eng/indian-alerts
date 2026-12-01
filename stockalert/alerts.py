@@ -264,8 +264,9 @@ def event_rules(W, R):
             act, outl = (c.action or ""), (c.outlook or "")
             if c.symbol not in W.index:
                 continue
-            if "reaffirm" in act.lower() and not any(k in outl.lower() for k in ("negative", "watch", "developing")):
-                continue
+            routine = any(k in act.lower() for k in ("reaffirm", "new", "assign", "withdraw"))
+            if routine and not any(k in outl.lower() for k in ("negative", "watch", "developing")):
+                continue  # first-time / reaffirmed ratings are not a change
             out.append(_a(c.app_id, c.symbol, "rating_change", "Credit", f"{c.symbol}: credit rating {act or 'action'} by {c.agency}",
                           f"Rating {c.rating}, outlook {outl or 'n/a'}. Rating changes affect borrowing cost and signal credit health.",
                           {"rating": c.rating, "outlook": outl}))

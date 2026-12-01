@@ -29,7 +29,8 @@ _analyzer.lexicon.update(FIN_LEXICON)
 EVENT_RULES = [
     ("regulatory", "regulatory_action",
      r"\bsebi\b.*\b(order|penalt|ban|show cause|bars?|restrain)|forensic audit|\b(ed|income tax|it|gst|cbi|dri)\b (raid|search|survey)|"
-     r"\braid(s|ed)?\b|search (and|&) seizure|show cause notice|enforcement directorate|insolvency|\bnclt\b|\bcirp\b"),
+     r"\braid(s|ed)?\b|search (and|&) seizure|show cause notice|enforcement directorate|insolvency|\bcirp\b|"
+     r"\bnclt\b.{0,60}\b(admit|insolvency|petition (filed )?against|liquidation)"),  # NCLT also approves mergers -> not regulatory
     ("governance_exit", "governance_exit",
      r"(resign|resignation|cessation|steps? down|quits?)\b.*\b(auditor|cfo|ceo|chief financial|chief executive|managing director|"
      r"company secretary|independent director|statutory auditor)|(auditor|cfo|ceo|chief financial officer|company secretary|"

@@ -48,9 +48,21 @@ def _records(df, nd=4):
     return out
 
 
+def _strict(o):
+    """Browsers reject NaN/Infinity in JSON -> replace them with null, recursively."""
+    if isinstance(o, float):
+        return None if (math.isnan(o) or math.isinf(o)) else o
+    if isinstance(o, dict):
+        return {k: _strict(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_strict(v) for v in o]
+    return o
+
+
 def _write(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(obj, separators=(",", ":"), ensure_ascii=False, default=str), encoding="utf-8")
+    path.write_text(json.dumps(_strict(obj), separators=(",", ":"), ensure_ascii=False, default=str, allow_nan=False),
+                    encoding="utf-8")
 
 
 def export():
