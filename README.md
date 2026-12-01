@@ -121,3 +121,5 @@ config/watchlist.csv        stocks you track
   concall transcripts, consensus estimates. The rules that need them are omitted.
 - Event classification is rule-based (keywords). It is explainable but can misfire, so check the source.
 - NSE quarterly XBRL results may be standalone, while Yahoo figures are consolidated.
+#   i n d i a n - a l e r t s  
+ 
