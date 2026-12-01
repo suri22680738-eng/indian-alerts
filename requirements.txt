@@ -1,0 +1,11 @@
+pandas>=2.0
+numpy>=1.26
+requests>=2.31
+yfinance>=0.2.50
+platformdirs
+feedparser>=6.0
+vaderSentiment>=3.3
+streamlit>=1.35
+plotly>=5.20
+apscheduler>=3.10
+openpyxl>=3.1

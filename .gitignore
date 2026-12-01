@@ -1,0 +1,16 @@
+# secrets & local data
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db.gz
+config/portfolio.csv
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.streamlit/secrets.toml
+*.docx

@@ -1,0 +1,119 @@
+name: Stock data & alerts
+
+# The SQLite database is kept between runs in the GitHub Actions cache (usable only by this workflow,
+# not downloadable by visitors - important for a public repo, since NSE data must not be republished).
+# Times below are UTC (IST = UTC + 5:30).
+on:
+  schedule:
+    - cron: "15 13 * * 1-5"   # 18:45 IST Mon-Fri  -> daily EOD job (prices, filings, ownership, metrics, alerts)
+    - cron: "0 4-10 * * 1-5"  # 09:30-15:30 IST hourly -> announcements + news + alerts
+    - cron: "30 2 * * 1-5"    # 08:00 IST Mon-Fri  -> morning digest
+    - cron: "30 4 * * 6"      # 10:00 IST Saturday -> refresh fundamentals + weekend summary
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Job to run"
+        type: choice
+        default: daily
+        options: [daily, intraday, digest, fundamentals, setup, compute]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stock-db    # never let two runs write the database at the same time
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Kolkata
+  PYTHONIOENCODING: utf-8
+  UNIVERSE: ${{ vars.UNIVERSE || 'nifty500' }}
+  INSTANT_PRIORITY: ${{ vars.INSTANT_PRIORITY || 'P1' }}
+  ALERT_PUSH_SCOPE: ${{ vars.ALERT_PUSH_SCOPE || 'tracked' }}
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+  SMTP_HOST: ${{ secrets.SMTP_HOST }}
+  SMTP_PORT: ${{ secrets.SMTP_PORT }}
+  SMTP_USER: ${{ secrets.SMTP_USER }}
+  SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+  ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore database from cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/stocks.db
+          key: stocks-db-${{ github.run_id }}
+          restore-keys: stocks-db-
+
+      - name: Check database
+        id: restore
+        run: |
+          if [ -f data/stocks.db ]; then echo "found=true" >> "$GITHUB_OUTPUT"; ls -lh data/stocks.db;
+          else echo "No saved database yet - will run full setup"; echo "found=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Write portfolio from secret
+        env:
+          PORTFOLIO_CSV: ${{ secrets.PORTFOLIO_CSV }}
+        run: |
+          if [ -n "$PORTFOLIO_CSV" ]; then echo "$PORTFOLIO_CSV" > config/portfolio.csv; echo "portfolio loaded from secret"; fi
+
+      - name: Pick job
+        id: mode
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          if [ -z "$MODE" ]; then
+            case "${{ github.event.schedule }}" in
+              "15 13 * * 1-5") MODE=daily ;;
+              "0 4-10 * * 1-5") MODE=intraday ;;
+              "30 2 * * 1-5")  MODE=digest ;;
+              "30 4 * * 6")    MODE=fundamentals ;;
+              *)               MODE=daily ;;
+            esac
+          fi
+          if [ "${{ steps.restore.outputs.found }}" != "true" ] && [ "$MODE" != "digest" ]; then MODE=setup; fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "Running: $MODE"
+
+      - name: Sync watchlist / portfolio from repo
+        if: steps.mode.outputs.mode != 'setup'
+        run: python -m stockalert.cli sync-config
+
+      - name: Run job
+        run: |
+          MODE=${{ steps.mode.outputs.mode }}
+          if [ "$MODE" = "setup" ]; then
+            python -m stockalert.cli sync-config
+            python -m stockalert.cli setup
+          else
+            python -m stockalert.cli $MODE
+          fi
+          if [ "$MODE" = "fundamentals" ]; then python -m stockalert.cli alerts && python -m stockalert.cli digest weekly; fi
+          python -m stockalert.cli status
+
+      - name: Compact database
+        if: steps.mode.outputs.mode != 'digest' && always()
+        run: |
+          test -f data/stocks.db && python -c "import sqlite3; c=sqlite3.connect('data/stocks.db'); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.execute('VACUUM'); c.close()" || true
+
+      - name: Save database to cache
+        if: steps.mode.outputs.mode != 'digest' && always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/stocks.db
+          key: stocks-db-${{ github.run_id }}
