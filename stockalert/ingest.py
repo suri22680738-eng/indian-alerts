@@ -60,12 +60,8 @@ def update_prices(full=False):
     period = "5y" if (full or have == 0) else "1mo"
     df = yahoo.history(syms, period=period)
     if not df.empty:
-        rows = df.to_dict("records")
-        with db.conn() as c:
-            c.executemany("""INSERT INTO prices_daily(symbol,date,open,high,low,close,volume) VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(symbol,date) DO UPDATE SET open=excluded.open, high=excluded.high, low=excluded.low,
-                close=excluded.close, volume=excluded.volume""",
-                          [(r["symbol"], r["date"], r["open"], r["high"], r["low"], r["close"], r["volume"]) for r in rows])
+        db.upsert("prices_daily", df[["symbol", "date", "open", "high", "low", "close", "volume"]].to_dict("records"),
+                  update_cols=["open", "high", "low", "close", "volume"])  # keep deliv_pct from bhavcopy
     idx = yahoo.index_history("^NSEI", period=period)
     db.upsert("prices_daily", [{"symbol": "^NIFTY50", "date": d, "close": float(v)} for d, v in idx.items()])
     db.set_meta("prices")
@@ -83,16 +79,12 @@ def update_delivery(days=10):
         b = nse.bhavcopy(d)
         if b is None:
             continue
-        b = b[b["SERIES"].isin(["EQ", "BE"]) & b["SYMBOL"].isin(uni)]
-        with db.conn() as c:
-            for r in b.itertuples(index=False):
-                dp = nse.num(r.DELIV_PER)
-                ds = d.isoformat()
-                c.execute("""INSERT INTO prices_daily(symbol,date,open,high,low,close,volume,deliv_pct) VALUES(?,?,?,?,?,?,?,?)
-                    ON CONFLICT(symbol,date) DO UPDATE SET deliv_pct=excluded.deliv_pct""",
-                          (r.SYMBOL, ds, nse.num(r.OPEN_PRICE), nse.num(r.HIGH_PRICE), nse.num(r.LOW_PRICE),
-                           nse.num(r.CLOSE_PRICE), nse.num(r.TTL_TRD_QNTY), dp))
-                n += 1
+        b = b[b["SERIES"].isin(["EQ", "BE"]) & b["SYMBOL"].isin(uni)].drop_duplicates("SYMBOL")
+        rows = [{"symbol": r.SYMBOL, "date": d.isoformat(), "open": nse.num(r.OPEN_PRICE), "high": nse.num(r.HIGH_PRICE),
+                 "low": nse.num(r.LOW_PRICE), "close": nse.num(r.CLOSE_PRICE), "volume": nse.num(r.TTL_TRD_QNTY),
+                 "deliv_pct": nse.num(r.DELIV_PER)} for r in b.itertuples(index=False)]
+        db.upsert("prices_daily", rows, update_cols=["deliv_pct"])  # insert if Yahoo lacks the day
+        n += len(rows)
     db.set_meta("delivery")
     log.info("delivery: %d rows", n)
 
@@ -276,11 +268,8 @@ def update_surveillance():
     # first ever load = baseline (no "newly added" alerts for stocks already under surveillance)
     if db.query("SELECT COUNT(*) n FROM surveillance").n.iloc[0] == 0:
         today = "1900-01-01"
-    with db.conn() as c:
-        for r in rows:
-            c.execute("""INSERT INTO surveillance(symbol,kind,stage,description,first_seen,last_seen) VALUES(?,?,?,?,?,?)
-                ON CONFLICT(symbol,kind,stage) DO UPDATE SET last_seen=excluded.last_seen, description=excluded.description""",
-                      (r["symbol"], r["kind"], r["stage"], r["description"], today, TODAY()))
+    db.upsert("surveillance", [dict(r, first_seen=today, last_seen=TODAY()) for r in rows],
+              update_cols=["last_seen", "description"])
     db.set_meta("surveillance")
 
 

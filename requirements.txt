@@ -9,3 +9,4 @@ streamlit>=1.35
 plotly>=5.20
 apscheduler>=3.10
 openpyxl>=3.1
+psycopg[binary]>=3.2

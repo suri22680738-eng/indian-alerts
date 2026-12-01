@@ -93,7 +93,8 @@ def update_saved_screens(wide):
         if alert and not first_run:
             changes += [(name, s, "enter") for s in now - before] + [(name, s, "exit") for s in before - now]
         with db.conn() as c:
-            c.execute("DELETE FROM screen_members WHERE name=?", (name,))
-            c.executemany("INSERT INTO screen_members(name, symbol) VALUES(?,?)", [(name, s) for s in now])
+            for s in before - now:
+                c.execute("DELETE FROM screen_members WHERE name=? AND symbol=?", (name, s))
+        db.upsert("screen_members", [{"name": name, "symbol": s} for s in now - before], replace=False)
         db.set_meta(f"screen:{name}")
     return changes

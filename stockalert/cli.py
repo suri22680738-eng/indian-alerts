@@ -84,6 +84,7 @@ def daily():
     step("metrics + scores", metrics.compute_all)
     run_alerts()
     step("alert outcomes", alerts.update_outcomes)
+    step("prune old rows", db.prune)
 
 
 def intraday():
@@ -197,6 +198,10 @@ def main(argv=None):
         status()
     elif cmd == "sync-config":
         sync_config()
+    elif cmd == "has-data":  # exit code 0 if the database already has computed data
+        ok = db.has_data()
+        print("database:", "PostgreSQL" if db.IS_PG else "SQLite", "| has data:", ok)
+        sys.exit(0 if ok else 1)
     elif cmd == "watch":
         sym = args[0].upper()
         db.upsert("watchlists", [{"name": args[1] if len(args) > 1 else "Main", "symbol": sym, "note": "",

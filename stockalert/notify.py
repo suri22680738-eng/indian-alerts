@@ -105,8 +105,7 @@ def push_instant():
         if ok_t or ok_e or not (get("TELEGRAM_BOT_TOKEN") or get("SMTP_USER")):
             sent_ids.append(a["id"])
     # everything else is marked as handled for instant purposes; it goes to the digest
-    with db.conn() as c:
-        c.executemany("UPDATE alerts SET sent=1 WHERE id=?", [(i,) for i in al.id.tolist()])
+    db.execute("UPDATE alerts SET sent=1 WHERE sent=0 AND id <= ?", (int(al.id.max()),))
     return len(sent_ids)
 
 

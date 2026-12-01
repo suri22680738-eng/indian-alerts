@@ -441,13 +441,12 @@ def run():
             a["created_at"] = now
             a["price_at_alert"] = float(W.loc[a["symbol"]].get("price")) if a["symbol"] in W.index and pd.notna(W.loc[a["symbol"]].get("price")) else None
             new.append(a)
-    inserted = []
-    with db.conn() as c:
-        for a in new:
-            cols = list(a)
-            cur = c.execute(f"INSERT OR IGNORE INTO alerts({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [a[k] for k in cols])
-            if cur.rowcount:
-                inserted.append(a)
+    keys = set(db.insert_new("alerts", new, "dedup_key"))
+    inserted, seen = [], set()
+    for a in new:
+        if a["dedup_key"] in keys and a["dedup_key"] not in seen:
+            seen.add(a["dedup_key"])
+            inserted.append(a)
     db.set_meta("alerts")
     log.info("alerts: %d evaluated, %d new", len(new), len(inserted))
     return inserted
@@ -458,13 +457,18 @@ def update_outcomes():
     al = db.query("SELECT id, symbol, created_at, price_at_alert FROM alerts WHERE price_at_alert IS NOT NULL AND (ret_3m IS NULL) AND created_at <= date('now','-1 day')")
     if al.empty:
         return
-    with db.conn() as c:
-        for a in al.itertuples(index=False):
-            px = pd.read_sql_query("SELECT date, close FROM prices_daily WHERE symbol=? AND date > ? ORDER BY date", c,
-                                   params=(a.symbol, a.created_at[:10]))
-            vals = {}
-            for col, n in (("ret_1d", 1), ("ret_1m", 21), ("ret_3m", 63)):
-                if len(px) >= n:
-                    vals[col] = (px.close.iloc[n - 1] / a.price_at_alert - 1) * 100
-            if vals:
-                c.execute(f"UPDATE alerts SET {', '.join(f'{k}=?' for k in vals)} WHERE id=?", (*vals.values(), a.id))
+    px = db.query("SELECT symbol, date, close FROM prices_daily WHERE date > ? ORDER BY date", (al.created_at.min()[:10],))
+    by_sym = dict(tuple(px.groupby("symbol")))
+    updates = []
+    for a in al.itertuples(index=False):
+        p = by_sym.get(a.symbol)
+        if p is None:
+            continue
+        p = p[p.date > a.created_at[:10]]
+        vals = {col: (float(p.close.iloc[n - 1]) / a.price_at_alert - 1) * 100
+                for col, n in (("ret_1d", 1), ("ret_1m", 21), ("ret_3m", 63)) if len(p) >= n}
+        if vals:
+            updates.append((vals.get("ret_1d"), vals.get("ret_1m"), vals.get("ret_3m"), a.id))
+    if updates:
+        with db.conn() as c:
+            c.executemany("UPDATE alerts SET ret_1d=?, ret_1m=?, ret_3m=? WHERE id=?", updates)

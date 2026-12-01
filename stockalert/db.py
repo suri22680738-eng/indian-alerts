@@ -1,12 +1,16 @@
-"""SQLite storage. Point-in-time: financial values are versioned by `as_of` (first date seen),
-so restatements add rows instead of overwriting."""
+"""Storage: SQLite locally, or PostgreSQL (e.g. Supabase) when DATABASE_URL is set.
+Point-in-time: financial values are versioned by `as_of` (first date seen), so restatements add rows
+instead of overwriting. The code is written in SQLite dialect; `_pg_sql` translates it for PostgreSQL."""
+import math
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 
+import numpy as np
 import pandas as pd
 
-from .config import DB_PATH
+from .config import DB_PATH, get
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS companies(
@@ -98,7 +102,89 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
 
 
+PKS = {
+    "companies": ["symbol"], "prices_daily": ["symbol", "date"], "financials": ["symbol", "freq", "period_end", "item", "as_of"],
+    "company_info": ["symbol"], "shareholding": ["symbol", "date"], "pledges": ["symbol", "shp_date", "broadcast"],
+    "insider_trades": ["id"], "sast": ["id"], "deals": ["symbol", "date", "kind", "client", "side", "qty"],
+    "corporate_actions": ["symbol", "ex_date", "subject"], "board_meetings": ["symbol", "date", "purpose"],
+    "announcements": ["seq_id"], "credit_ratings": ["app_id"], "surveillance": ["symbol", "kind", "stage"],
+    "news": ["id"], "metrics": ["symbol", "metric"], "metrics_history": ["symbol", "date", "metric"],
+    "watchlists": ["name", "symbol"], "portfolio": ["symbol"], "saved_screens": ["name"],
+    "screen_members": ["name", "symbol"], "alerts": ["dedup_key"], "mutes": ["symbol", "rule"], "meta": ["key"],
+}
+
+DATABASE_URL = get("DATABASE_URL")
+IS_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+PG_SCHEMA = "stockalert"  # own schema: not exposed by Supabase's public REST API
+
+
+def _conflict(table, cols, replace, update_cols=None):
+    pk = PKS[table]
+    upd = update_cols if update_cols is not None else ([c for c in cols if c not in pk] if replace else [])
+    if not upd:
+        return f"ON CONFLICT ({','.join(pk)}) DO NOTHING"
+    return f"ON CONFLICT ({','.join(pk)}) DO UPDATE SET " + ", ".join(f"{c}=excluded.{c}" for c in upd)
+
+
+def _pg_sql(sql):
+    """Translate the SQLite dialect used in this codebase to PostgreSQL."""
+    s = sql.replace("%", "%%")
+    s = re.sub(r"date\('now'\)", "to_char(current_date, 'YYYY-MM-DD')", s)
+    s = re.sub(r"date\('now',\s*'([^']+)'\)", r"to_char(current_date + interval '\1', 'YYYY-MM-DD')", s)
+    s = re.sub(r"date\('now',\s*\?\)", "to_char(current_date + cast(%s as interval), 'YYYY-MM-DD')", s)
+    s = s.replace("?", "%s")
+    s = re.sub(r"\bNOT LIKE\b", "NOT ILIKE", s)
+    s = re.sub(r"(?<!NOT )\bLIKE\b", "ILIKE", s)
+    m = re.match(r"\s*INSERT OR (REPLACE|IGNORE) INTO (\w+)\s*\(([^)]*)\)(.*)$", s, re.S)
+    if m:
+        verb, table, cols, rest = m.groups()
+        s = f"INSERT INTO {table}({cols}){rest} " + _conflict(table, [c.strip() for c in cols.split(",")], verb == "REPLACE")
+    return s
+
+
+class _PGConn:
+    """Minimal shim so callers can keep using SQLite-style SQL with `with db.conn() as c`."""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def execute(self, sql, params=()):
+        cur = self.raw.cursor()
+        cur.execute(_pg_sql(sql), tuple(params))
+        return cur
+
+    def executemany(self, sql, seq):
+        cur = self.raw.cursor()
+        cur.executemany(_pg_sql(sql), [tuple(p) for p in seq])
+        return cur
+
+    def executescript(self, script):
+        with self.raw.cursor() as cur:
+            cur.execute(script)
+
+    def commit(self):
+        self.raw.commit()
+
+
+_pg = None
+
+
+def _pg_connect():
+    """One persistent connection per process (connecting through the pooler is slow)."""
+    global _pg
+    if _pg is None or _pg.closed or _pg.broken:
+        import psycopg
+        _pg = psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=30)
+        with _pg.cursor() as cur:
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {PG_SCHEMA}")
+            cur.execute(f"SET search_path TO {PG_SCHEMA}")
+        _pg.commit()
+    return _pg
+
+
 def connect():
+    if IS_PG:
+        return _PGConn(_pg_connect())
     con = sqlite3.connect(DB_PATH, timeout=60)
     con.execute("PRAGMA journal_mode=WAL")
     return con
@@ -110,29 +196,103 @@ def conn():
     try:
         yield con
         con.commit()
+    except Exception:
+        if IS_PG:
+            con.raw.rollback()
+        raise
     finally:
-        con.close()
+        if not IS_PG:
+            con.close()
 
 
 def init():
     with conn() as c:
-        c.executescript(SCHEMA)
+        if IS_PG:
+            c.executescript(SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+                            .replace(" REAL", " DOUBLE PRECISION"))
+        else:
+            c.executescript(SCHEMA)
 
 
-def upsert(table, rows, replace=True):
-    """Insert a list of dicts. replace=True -> INSERT OR REPLACE, else INSERT OR IGNORE."""
+def _clean(v):
+    if isinstance(v, np.generic):
+        v = v.item()
+    if isinstance(v, float) and math.isnan(v):
+        return None
+    return v
+
+
+def _pg_bulk(table, cols, rows, conflict_sql, returning=None):
+    """Fast path: COPY rows into a temp table, then INSERT ... SELECT ... ON CONFLICT."""
+    raw = _pg_connect()
+    pk = PKS[table]
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f"CREATE TEMP TABLE _bulk (LIKE {table}) ON COMMIT DROP")
+            with cur.copy(f"COPY _bulk ({','.join(cols)}) FROM STDIN") as cp:
+                for r in rows:
+                    cp.write_row(r)
+            # a single statement may not touch the same row twice -> de-duplicate on the primary key
+            if set(pk) <= set(cols):
+                sel = f"SELECT DISTINCT ON ({','.join(pk)}) {','.join(cols)} FROM _bulk"
+            else:
+                sel = f"SELECT {','.join(cols)} FROM _bulk"
+            ret = f" RETURNING {returning}" if returning else ""
+            cur.execute(f"INSERT INTO {table}({','.join(cols)}) {sel} {conflict_sql}{ret}")
+            out = [r[0] for r in cur.fetchall()] if returning else cur.rowcount
+        raw.commit()
+        return out
+    except Exception:
+        raw.rollback()
+        raise
+
+
+def upsert(table, rows, replace=True, update_cols=None):
+    """Insert a list of dicts. replace=True overwrites existing rows, False keeps them.
+    update_cols: on conflict update only these columns."""
     if not rows:
         return 0
     cols = list(rows[0].keys())
-    verb = "REPLACE" if replace else "IGNORE"
-    sql = f"INSERT OR {verb} INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})"
+    data = [tuple(_clean(r.get(k)) for k in cols) for r in rows]
+    conflict = _conflict(table, cols, replace, update_cols)
+    if IS_PG:
+        return _pg_bulk(table, cols, data, conflict)
+    sql = f"INSERT INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))}) {conflict}"
     with conn() as c:
         before = c.total_changes
-        c.executemany(sql, [tuple(r.get(k) for k in cols) for r in rows])
+        c.executemany(sql, data)
         return c.total_changes - before
 
 
+def insert_new(table, rows, key):
+    """Insert rows, skipping existing ones. Returns the `key` values actually inserted."""
+    if not rows:
+        return []
+    cols = list(rows[0].keys())
+    data = [tuple(_clean(r.get(k)) for k in cols) for r in rows]
+    if IS_PG:
+        return _pg_bulk(table, cols, data, f"ON CONFLICT ({','.join(PKS[table])}) DO NOTHING", returning=key)
+    out = []
+    with conn() as c:
+        for r, d in zip(rows, data):
+            cur = c.execute(f"INSERT OR IGNORE INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", d)
+            if cur.rowcount:
+                out.append(r[key])
+    return out
+
+
 def query(sql, params=()):
+    if IS_PG:
+        raw = _pg_connect()
+        try:
+            with raw.cursor() as cur:
+                cur.execute(_pg_sql(sql), tuple(params))
+                df = pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
+            raw.commit()
+        except Exception:
+            raw.rollback()
+            raise
+        return df.infer_objects()
     with conn() as c:
         return pd.read_sql_query(sql, c, params=params)
 
@@ -154,3 +314,24 @@ def get_meta(key):
 
 def universe():
     return query("SELECT symbol FROM companies WHERE in_universe=1 ORDER BY symbol").symbol.tolist()
+
+
+def has_data():
+    try:
+        return int(query("SELECT COUNT(*) AS n FROM metrics").n.iloc[0]) > 0
+    except Exception:
+        return False
+
+
+def prune():
+    """Keep the database small (Supabase free tier = 500 MB)."""
+    execute("DELETE FROM news WHERE published < date('now','-180 days')")
+    execute("DELETE FROM announcements WHERE event_type='other' AND dt < date('now','-120 days')")
+    execute("DELETE FROM prices_daily WHERE date < date('now','-6 years')")
+    execute("DELETE FROM alerts WHERE created_at < date('now','-2 years')")
+    # metrics history: daily for 45 days, then weekly (Monday) snapshots
+    dates = query("SELECT DISTINCT date FROM metrics_history WHERE date < date('now','-45 days')").date
+    with conn() as c:
+        for d in dates:
+            if pd.Timestamp(d).weekday() != 0:
+                c.execute("DELETE FROM metrics_history WHERE date=?", (d,))

@@ -670,14 +670,14 @@ def save_metrics(wide):
     today = date.today().isoformat()
     long = wide.reset_index().melt(id_vars="index", var_name="metric", value_name="value").dropna()
     long.columns = ["symbol", "metric", "value"]
-    with db.conn() as c:
-        c.execute("DELETE FROM metrics")
-        c.executemany("INSERT INTO metrics(symbol, metric, value, as_of) VALUES(?,?,?,?)",
-                      [(r.symbol, r.metric, float(r.value), today) for r in long.itertuples(index=False)])
-        keep = long[long.metric.str.startswith("score_") | long.metric.isin(
-            ["piotroski", "roce_pct", "pe", "price", "altman_z_em", "debt_equity", "red_flag_count", "pledge_pct", "promoter_pct"])]
-        c.executemany("INSERT OR REPLACE INTO metrics_history(symbol, date, metric, value) VALUES(?,?,?,?)",
-                      [(r.symbol, today, r.metric, float(r.value)) for r in keep.itertuples(index=False)])
+    long["value"] = long["value"].astype(float)
+    # upsert first, then drop stale rows -> the app never sees an empty metrics table
+    db.upsert("metrics", long.assign(as_of=today).to_dict("records"))
+    db.execute("DELETE FROM metrics WHERE as_of < ?", (today,))
+    keep = long[(long.metric.str.startswith("score_") & ~long.metric.str.startswith("score_overall_")) | long.metric.isin(
+        ["piotroski", "roce_pct", "pe", "altman_z_em", "debt_equity", "red_flag_count", "pledge_pct", "promoter_pct"])]
+    db.upsert("metrics_history", keep.assign(date=today)[["symbol", "date", "metric", "value"]].to_dict("records"))
+    _hist.clear()
     db.set_meta("metrics")
 
 
@@ -690,6 +690,16 @@ def load_wide():
     return comp.join(w, how="right")
 
 
+_hist = {}
+
+
 def history_metric(symbol, metric, days=40):
-    return db.query("SELECT date, value FROM metrics_history WHERE symbol=? AND metric=? AND date >= date('now', ?) ORDER BY date",
-                    (symbol, metric, f"-{days} days"))
+    """Recent history of one metric. Loaded once per process (one query instead of thousands)."""
+    if "df" not in _hist:
+        h = db.query("SELECT symbol, metric, date, value FROM metrics_history WHERE date >= date('now','-60 days') ORDER BY date")
+        _hist["df"] = {k: g[["date", "value"]].reset_index(drop=True) for k, g in h.groupby(["symbol", "metric"])}
+    g = _hist["df"].get((symbol, metric))
+    if g is None:
+        return pd.DataFrame(columns=["date", "value"])
+    cut = (date.today() - timedelta(days=days)).isoformat()
+    return g[g.date >= cut].reset_index(drop=True)

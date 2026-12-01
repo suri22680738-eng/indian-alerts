@@ -1,7 +1,7 @@
 name: Stock data & alerts
 
-# The SQLite database is kept between runs in the GitHub Actions cache (usable only by this workflow,
-# not downloadable by visitors - important for a public repo, since NSE data must not be republished).
+# Storage: if the DATABASE_URL secret is set (Supabase / any PostgreSQL), data goes there.
+# Otherwise a SQLite file is kept between runs in the GitHub Actions cache (usable only by this workflow).
 # Times below are UTC (IST = UTC + 5:30).
 on:
   schedule:
@@ -37,6 +37,7 @@ env:
   SMTP_USER: ${{ secrets.SMTP_USER }}
   SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
   ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
 
 jobs:
   run:
@@ -54,6 +55,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Restore database from cache
+        if: env.DATABASE_URL == ''
         id: cache
         uses: actions/cache/restore@v4
         with:
@@ -64,8 +66,8 @@ jobs:
       - name: Check database
         id: restore
         run: |
-          if [ -f data/stocks.db ]; then echo "found=true" >> "$GITHUB_OUTPUT"; ls -lh data/stocks.db;
-          else echo "No saved database yet - will run full setup"; echo "found=false" >> "$GITHUB_OUTPUT"; fi
+          if python -m stockalert.cli has-data; then echo "found=true" >> "$GITHUB_OUTPUT";
+          else echo "Database is empty - will run full setup"; echo "found=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Write portfolio from secret
         env:
@@ -107,12 +109,12 @@ jobs:
           python -m stockalert.cli status
 
       - name: Compact database
-        if: steps.mode.outputs.mode != 'digest' && always()
+        if: env.DATABASE_URL == '' && steps.mode.outputs.mode != 'digest' && always()
         run: |
           test -f data/stocks.db && python -c "import sqlite3; c=sqlite3.connect('data/stocks.db'); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.execute('VACUUM'); c.close()" || true
 
       - name: Save database to cache
-        if: steps.mode.outputs.mode != 'digest' && always()
+        if: env.DATABASE_URL == '' && steps.mode.outputs.mode != 'digest' && always()
         uses: actions/cache/save@v4
         with:
           path: data/stocks.db
