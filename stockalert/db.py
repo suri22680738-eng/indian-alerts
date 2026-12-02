@@ -99,7 +99,22 @@ CREATE TABLE IF NOT EXISTS mutes(
   symbol TEXT DEFAULT '*', rule TEXT DEFAULT '*', PRIMARY KEY(symbol, rule));
 
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS forecasts(
+  symbol TEXT, horizon TEXT, as_of TEXT, data TEXT, PRIMARY KEY(symbol, horizon));
+
+CREATE TABLE IF NOT EXISTS model_perf(
+  horizon TEXT, model TEXT, run_at TEXT, chosen INTEGER, validated INTEGER, data TEXT, PRIMARY KEY(horizon, model));
+
+CREATE TABLE IF NOT EXISTS ai_notes(
+  symbol TEXT PRIMARY KEY, note TEXT, watch TEXT, generated_at TEXT, model TEXT);
 """
+
+# columns added after the first release (created on existing databases by init())
+MIGRATIONS = {
+    "news": {"ai_summary": "TEXT", "ai_checked": "INTEGER"},
+    "announcements": {"ai_summary": "TEXT", "ai_checked": "INTEGER"},
+}
 
 
 PKS = {
@@ -111,6 +126,7 @@ PKS = {
     "news": ["id"], "metrics": ["symbol", "metric"], "metrics_history": ["symbol", "date", "metric"],
     "watchlists": ["name", "symbol"], "portfolio": ["symbol"], "saved_screens": ["name"],
     "screen_members": ["name", "symbol"], "alerts": ["dedup_key"], "mutes": ["symbol", "rule"], "meta": ["key"],
+    "forecasts": ["symbol", "horizon"], "model_perf": ["horizon", "model"], "ai_notes": ["symbol"],
 }
 
 DATABASE_URL = get("DATABASE_URL")
@@ -167,11 +183,26 @@ class _PGConn:
 
 
 _pg = None
+_pg_last_use = 0.0
 
 
 def _pg_connect():
-    """One persistent connection per process (connecting through the pooler is slow)."""
-    global _pg
+    """One persistent connection per process (connecting through the pooler is slow). The pooler drops idle
+    connections, so after a quiet period (e.g. model training) the connection is tested and re-opened."""
+    global _pg, _pg_last_use
+    import time as _t
+    if _pg is not None and not (_pg.closed or _pg.broken) and _t.time() - _pg_last_use > 60:
+        try:
+            with _pg.cursor() as cur:
+                cur.execute("SELECT 1")
+            _pg.commit()
+        except Exception:
+            try:
+                _pg.close()
+            except Exception:
+                pass
+            _pg = None
+    _pg_last_use = _t.time()
     if _pg is None or _pg.closed or _pg.broken:
         import psycopg
         _pg = psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=30)
@@ -212,6 +243,11 @@ def init():
                             .replace(" REAL", " DOUBLE PRECISION"))
         else:
             c.executescript(SCHEMA)
+    for table, cols in MIGRATIONS.items():
+        have = set(query(f"SELECT * FROM {table} LIMIT 0").columns)
+        for col, typ in cols.items():
+            if col not in have:
+                execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 def _clean(v):

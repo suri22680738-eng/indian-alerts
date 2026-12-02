@@ -13,13 +13,17 @@
   status           data freshness per source
   sync-config      load config/watchlist.csv + config/portfolio.csv into the DB
   export-site      write site/data/*.json for the GitHub Pages frontend
+  train            walk-forward evaluation of the ML models, choose the best per horizon (weekly)
+  forecast         30/90-day forecasts, Monte Carlo ranges, risk metrics, valuation ranges (daily)
+  ai-notes         ChatGPT weekly note per stock (needs OPENAI_API_KEY)
+  ai-usage         OpenAI spend this month
 """
 import logging
 import sys
 import time
 from datetime import datetime
 
-from . import alerts, db, ingest, metrics, notify
+from . import alerts, db, forecast, ingest, llm, metrics, ml, notify
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("cli")
@@ -52,6 +56,8 @@ def setup():
     step("quarterly results (NSE XBRL)", ingest.update_nse_results)
     step("shareholding + pledges", ingest.update_shareholding)
     step("metrics + scores", metrics.compute_all)
+    step("ML walk-forward training", ml.train_evaluate)
+    step("forecasts", forecast.run_all)
     seed_screens()
     step("alerts", alerts.run)
     db.execute("UPDATE alerts SET sent=1")  # don't blast the backlog on first run
@@ -83,6 +89,7 @@ def daily():
         step("shareholding (tracked)", ingest.update_shareholding, tracked)
     step("news", ingest.update_news)
     step("metrics + scores", metrics.compute_all)
+    step("forecasts", forecast.run_all)
     run_alerts()
     step("alert outcomes", alerts.update_outcomes)
     step("prune old rows", db.prune)
@@ -105,6 +112,9 @@ def fundamentals():
     step("quarterly results", ingest.update_nse_results)
     step("shareholding + pledges", ingest.update_shareholding)
     step("metrics", metrics.compute_all)
+    step("ML walk-forward training", ml.train_evaluate)
+    step("forecasts", forecast.run_all)
+    step("AI stock notes", llm.stock_notes)
 
 
 def sync_config():
@@ -199,6 +209,15 @@ def main(argv=None):
         status()
     elif cmd == "sync-config":
         sync_config()
+    elif cmd == "train":
+        ml.train_evaluate()
+    elif cmd == "forecast":
+        forecast.run_all()
+    elif cmd == "ai-notes":
+        llm.stock_notes()
+    elif cmd == "ai-usage":
+        print("model:", llm.model() if llm.enabled() else "(no OPENAI_API_KEY)", "| this month:", llm.usage(),
+              "| budget left: $%.2f" % llm.budget_left())
     elif cmd == "export-site":
         from . import export_site
         export_site.export()

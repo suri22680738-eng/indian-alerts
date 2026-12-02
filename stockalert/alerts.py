@@ -238,7 +238,7 @@ WHY = {
 def event_rules(W, R):
     out = []
     ttm = {s: (W.loc[s].get("ttm_revenue_cr") or 0) * 1e7 for s in W.index}
-    ann = db.query("SELECT seq_id, symbol, dt, category, text, attachment, event_type, materiality FROM announcements WHERE dt >= ?",
+    ann = db.query("SELECT seq_id, symbol, dt, category, text, attachment, event_type, materiality, ai_summary FROM announcements WHERE dt >= ?",
                    (_recent("", 3),))
     for a in ann.itertuples(index=False):
         if a.symbol not in W.index or a.event_type not in EVENT_TITLES:
@@ -256,7 +256,9 @@ def event_rules(W, R):
         if rule == "dilution" and not any(k in (a.text or "").lower() for k in ("preferential", "qip", "qualified institution", "warrant", "rights")):
             continue
         title = f"{a.symbol}: {label} - {a.category}"
-        out.append(_a(a.seq_id, a.symbol, rule, cat, title, f"{(a.text or '')[:300]} {WHY.get(rule, '')}", nums, a.attachment))
+        if a.materiality is not None and a.materiality < 0.1:
+            continue  # AI judged it routine / not material
+        out.append(_a(a.seq_id, a.symbol, rule, cat, title, f"{(a.ai_summary or a.text or '')[:300]} {WHY.get(rule, '')}", nums, a.attachment))
     r = R["rating_change"]
     if r["enabled"]:
         cr = db.query("SELECT * FROM credit_ratings WHERE date >= ? AND symbol IS NOT NULL", (_recent("", 7),))
@@ -299,6 +301,7 @@ def news_rules(W, R):
             continue
         out.append(_a(f"news|{cl}", top.symbol, rule, "News" if rule == "positive_catalyst" else cat,
                       f"{top.symbol}: {label} in news - {top.title[:120]}",
+                      f"{(top.ai_summary + ' ') if isinstance(top.get('ai_summary'), str) and top.ai_summary else ''}"
                       f"{len(g)} article(s) from {', '.join(g.source.unique()[:3])}. {WHY.get(rule, '')}",
                       {"sentiment": top.sentiment, "articles": len(g)}, top.link))
     r = R["negative_news_spike"]
