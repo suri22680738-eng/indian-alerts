@@ -389,6 +389,34 @@ function tabAlerts(d) {
   $("#tab").innerHTML = (d.alerts || []).map(alertCard).join("") || '<p class="muted">No alerts in the last 6 months.</p>';
 }
 
+// ---------------- valuation zone (neutral wording: this public page does not say buy or sell)
+const sgn = (v) => (isNum(v) ? (v > 0 ? "+" : "") + fmt(v, 0, "%") : "—");
+function zoneCard(z) {
+  if (!z) return "";
+  const lo = Math.min(z.lower_level, z.price) * 0.85, hi = Math.max(z.upper_level, z.price) * 1.12;
+  const pos = (v) => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
+  const a = pos(z.lower_level), b = pos(z.upper_level), p = pos(z.price), mid = pos(z.value_mid);
+  const cls = { below: "z-below", within: "z-within", above: "z-above", cheap_low_quality: "z-warn" }[z.zone] || "z-within";
+  return `<div class="card" style="margin-bottom:16px">
+    <div class="row"><h2 style="margin:0">Valuation zone</h2><span class="zone-pill ${cls}">${esc(z.label)}</span>
+      <span class="pill">confidence: ${esc(z.confidence)}</span><span class="pill">${z.methods} valuation method${z.methods > 1 ? "s" : ""}</span></div>
+    <div class="zonebar" role="img" aria-label="Price ₹${fmt(z.price, 0)} versus value range ₹${fmt(z.lower_level, 0)} to ₹${fmt(z.upper_level, 0)}">
+      <div class="seg z-below" style="left:0;width:${a}%"></div>
+      <div class="seg z-within" style="left:${a}%;width:${b - a}%"></div>
+      <div class="seg z-above" style="left:${b}%;width:${100 - b}%"></div>
+      <div class="tick" style="left:${mid}%" title="Middle of value range"></div>
+      <div class="marker" style="left:${p}%"><span>Price ₹${fmt(z.price, 0)}</span></div>
+    </div>
+    <div class="zonelegend">
+      <span>Below range · under ₹${fmt(z.lower_level, 0)} (${sgn(z.distance_to_lower_pct)} from price)</span>
+      <span>Value range middle ₹${fmt(z.value_mid, 0)}</span>
+      <span>Above range · over ₹${fmt(z.upper_level, 0)} (${sgn(z.distance_to_upper_pct)} from price)</span>
+    </div>
+    <ul class="flags small" style="margin-top:10px">${(z.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+    <p class="small muted">The lower level is the value range minus a ${fmt(z.margin_of_safety_pct, 0)}% margin of safety and needs quality ≥ 55 with no serious red flags.
+      Zones describe valuation only — they are not a recommendation to buy or sell.</p></div>`;
+}
+
 // ---------------- forecast tab (Quant blueprint Section 12)
 function tabForecast(s, d) {
   const T = $("#tab");
@@ -398,7 +426,7 @@ function tabForecast(s, d) {
     disposeCharts();
     const f = d.forecast[hz], mc = f.mc, r = f.risk || {};
     const chg = (x) => (x / f.price - 1) * 100;
-    T.innerHTML = `
+    T.innerHTML = zoneCard(d.zones) + `
       <div class="row"><span class="muted">Horizon</span>${Object.keys(d.forecast).map((h) => `<button class="${h === hz ? "" : "ghost"} hz" data-h="${h}">${h === "30d" ? "30 days" : "90 days"}</button>`).join("")}
         <span class="pill">as of ${esc(f.as_of)}</span><span class="pill">${esc(f.method)}</span></div>
       <div class="tiles">

@@ -27,7 +27,7 @@ SUMMARY_COLS = sorted({k for items in METRIC_GROUPS.values() for _, k, _, _ in i
     "score_sentiment", "score_overall", "score_overall_quality", "score_overall_value", "score_overall_growth",
     "score_overall_momentum", "exp_ret_30d", "exp_ret_90d", "p_gain_30d", "p_gain_90d", "var95_30d", "var95_90d",
     "sharpe", "sortino", "max_drawdown_pct", "var95_1d_pct", "cvar95_1d_pct", "beta_1y", "treynor", "information_ratio",
-    "ann_vol_pct", "ann_return_pct"})
+    "ann_vol_pct", "ann_return_pct", "zone_code"})
 
 
 def _num(v, nd=4):
@@ -147,6 +147,8 @@ def export():
         fc_by.setdefault(r.symbol, {})[r.horizon] = json.loads(r.data)
     notes = db.query("SELECT symbol, note, watch, generated_at, model FROM ai_notes")
     notes_by = {r["symbol"]: r for r in _records(notes)}
+    zq = db.query("SELECT symbol, data FROM zones")
+    zones_by = {r.symbol: json.loads(r.data) for r in zq.itertuples(index=False)}
     limits = {"insider": 30, "deals": 20, "ratings": 15, "announcements": 40, "news": 40, "alerts": 30, "pledges": 12}
 
     for sym in W.index:
@@ -183,6 +185,8 @@ def export():
             detail["forecast"] = fc_by[sym]
         if sym in notes_by:
             detail["ai_note"] = notes_by[sym]
+        if sym in zones_by:  # neutral wording only (public site)
+            detail["zones"] = zones_by[sym]
         _write(DATA / "stocks" / f"{sym}.json", detail)
     mp = db.query("SELECT horizon, model, run_at, chosen, validated, data FROM model_perf")
     models = {}

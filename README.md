@@ -40,6 +40,23 @@ important changes.
 NSE endpoints are scraped politely (throttled). They are suitable for personal use. NSE's terms restrict
 commercial reuse and redistribution, so **the scraped database is never committed to this repo**.
 
+## Forecasts, price zones and AI notes
+
+- **Forecasts (30 / 90 days):** GARCH volatility plus 10,000 bootstrapped Monte Carlo paths give a price
+  *distribution*: median, 10th–90th percentile range, probability of a gain, VaR/CVaR and bull/base/bear cases.
+  ML models (Ridge, Random Forest, LightGBM) are re-tested walk-forward every week. One is used only if it beats
+  the "matches Nifty" baseline out of sample (rank IC > 0.02, t > 2); the Models page shows the results.
+- **Price zones:** fair-value ranges (P/E band, P/B band, peer EV/EBITDA, DCF) combined with a 15% margin of
+  safety, quality and red-flag checks, and the stock's own P/E history:
+  - *below* value range (quality OK), *below but quality concerns*, *within*, or *above*;
+  - the public site uses this neutral wording only;
+  - your **private Telegram** gets accumulate/trim levels for your watchlist stocks: an instant alert when a
+    stock changes zone, and a zones section in the morning digest.
+
+  Showing buy/sell calls to the public would need SEBI Research Analyst registration.
+- **AI notes:** a weekly plain-English note per stock via the OpenAI API (`OPENAI_API_KEY`), with a monthly
+  budget cap (`OPENAI_MONTHLY_BUDGET_USD`).
+
 ## Run locally
 
 ```bash

@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS model_perf(
 
 CREATE TABLE IF NOT EXISTS ai_notes(
   symbol TEXT PRIMARY KEY, note TEXT, watch TEXT, generated_at TEXT, model TEXT);
+
+CREATE TABLE IF NOT EXISTS zones(
+  symbol TEXT PRIMARY KEY, as_of TEXT, zone TEXT, prev_zone TEXT, changed_on TEXT, data TEXT);
 """
 
 # columns added after the first release (created on existing databases by init())
@@ -127,6 +130,7 @@ PKS = {
     "watchlists": ["name", "symbol"], "portfolio": ["symbol"], "saved_screens": ["name"],
     "screen_members": ["name", "symbol"], "alerts": ["dedup_key"], "mutes": ["symbol", "rule"], "meta": ["key"],
     "forecasts": ["symbol", "horizon"], "model_perf": ["horizon", "model"], "ai_notes": ["symbol"],
+    "zones": ["symbol"],
 }
 
 DATABASE_URL = get("DATABASE_URL")

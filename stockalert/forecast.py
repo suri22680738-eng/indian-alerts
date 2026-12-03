@@ -17,7 +17,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from . import db, metrics, ml
+from . import db, metrics, ml, zones
 
 log = logging.getLogger("forecast")
 RF_ANNUAL = 0.065          # Indian risk-free rate proxy (~91-day T-bill)
@@ -142,7 +142,8 @@ def run_all():
     fin = metrics.load_financials()
     fin_by = dict(tuple(fin.groupby("symbol")))
     as_of = date.today().isoformat()
-    rows, risk_rows = [], []
+    rows, risk_rows, zone_rows = [], [], {}
+    mc30 = None
     for sym, p in px[px.symbol.isin(W.index)].groupby("symbol"):
         m = W.loc[sym].to_dict()
         p = p.set_index("date").sort_index()
@@ -211,7 +212,18 @@ def run_all():
                 "valuation": valuation, "risk": risk, "as_of": as_of,
             }
             rows.append({"symbol": sym, "horizon": horizon, "as_of": as_of, "data": json.dumps(data, default=float)})
+            if horizon == "30d":
+                mc30 = mc
+        try:
+            z = zones.compute(m, price, valuation, mc30, metrics.red_flags(m))
+            if z:
+                zone_rows[sym] = z
+        except Exception as e:
+            log.warning("zones %s: %s", sym, e)
+        mc30 = None
     db.upsert("forecasts", rows)
+    if zone_rows:
+        zones.save(zone_rows)
     db.upsert("metrics", risk_rows)
     for h in ml.HORIZONS:  # convenience metrics for the screener
         sub = [json.loads(r["data"]) | {"symbol": r["symbol"]} for r in rows if r["horizon"] == h]

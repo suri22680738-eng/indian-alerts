@@ -415,9 +415,32 @@ def screen_rules(W, R):
     return out
 
 
+def zone_rules(W, R):
+    """Price moved into a different value zone (neutral wording here; buy/sell wording only in private Telegram)."""
+    r = R.get("zone_change", {})
+    if not r.get("enabled"):
+        return []
+    z = db.query("SELECT symbol, zone, prev_zone, changed_on, data FROM zones WHERE changed_on = ?", (date.today().isoformat(),))
+    if r.get("watchlist_only", True):
+        tracked = set(db.query("SELECT symbol FROM watchlists UNION SELECT symbol FROM portfolio").symbol)
+        z = z[z.symbol.isin(tracked)]
+    out = []
+    from .zones import LABELS_PUBLIC
+    for row in z.itertuples(index=False):
+        if not row.prev_zone or row.zone == "within" and row.prev_zone == "within":
+            continue
+        d = json.loads(row.data)
+        out.append(_a(f"{row.symbol}|{row.changed_on}|{row.zone}", row.symbol, "zone_change", "Valuation",
+                      f"{row.symbol}: now {LABELS_PUBLIC[row.zone].lower()} (was {LABELS_PUBLIC.get(row.prev_zone, row.prev_zone).lower()})",
+                      " ".join(d.get("reasons", [])[:3]),
+                      {"price": d.get("price"), "lower_level": d.get("lower_level"), "upper_level": d.get("upper_level"),
+                       "confidence": d.get("confidence")}))
+    return out
+
+
 # ---------------------------------------------------------------- engine
 RULE_GROUPS = [results_rules, fundamental_rules, valuation_rules, ownership_rules, event_rules, news_rules,
-               price_rules, screen_rules, portfolio_rules]
+               price_rules, screen_rules, portfolio_rules, zone_rules]
 
 
 def run():

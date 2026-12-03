@@ -104,6 +104,21 @@ tr:hover td { background: var(--surface-2); }
 .bar { position: relative; height: 8px; width: 80px; background: var(--surface-2); border-radius: 4px; display: inline-block; vertical-align: middle; margin-right: 6px; }
 .bar > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--s1); }
 .err { color: var(--critical); }
+.zonebar { position: relative; height: 18px; margin: 34px 0 8px; border-radius: 9px; overflow: visible; }
+.zonebar .seg { position: absolute; top: 0; bottom: 0; }
+.zonebar .seg.z-below { border-radius: 9px 0 0 9px; }
+.zonebar .seg.z-above { border-radius: 0 9px 9px 0; }
+.z-below { background: color-mix(in srgb, var(--div-pos) 35%, var(--surface)); }
+.z-within { background: var(--div-mid); }
+.z-above { background: color-mix(in srgb, var(--div-neg) 35%, var(--surface)); }
+.z-warn { background: color-mix(in srgb, var(--warning) 45%, var(--surface)); }
+.zonebar .seg + .seg { border-left: 2px solid var(--surface); }
+.zonebar .tick { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink-2); transform: translateX(-1px); }
+.zonebar .marker { position: absolute; top: -8px; bottom: -8px; width: 4px; border-radius: 2px; background: var(--ink); transform: translateX(-2px); }
+.zonebar .marker span { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 4px; white-space: nowrap;
+  font-size: 12px; font-weight: 600; color: var(--ink); }
+.zonelegend { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); }
+.zone-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--ink); }
 .foot { max-width: 1280px; margin: 0 auto; padding: 12px 16px 24px; color: var(--ink-2); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 details summary { cursor: pointer; color: var(--ink-2); }
 @media (max-width: 640px) {

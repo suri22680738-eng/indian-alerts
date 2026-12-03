@@ -33,7 +33,9 @@ ALIASES = {
     "Quality score": "score_quality", "Growth score": "score_growth", "Value score": "score_value",
     "Momentum score": "score_momentum", "Safety score": "score_safety", "Governance score": "score_governance",
     "Sentiment score": "score_sentiment", "Overall score": "score_overall", "Sentiment": "sentiment_30d",
-    "Size": "size_bucket", "GNPA": "gross_npa_pct", "NNPA": "net_npa_pct",
+    "Size": "size_bucket", "GNPA": "gross_npa_pct", "NNPA": "net_npa_pct", "Value zone": "zone_code",
+    "Expected return 30D": "exp_ret_30d", "Expected return 90D": "exp_ret_90d", "Sharpe": "sharpe",
+    "Max drawdown": "max_drawdown_pct",
 }
 
 PRESETS = {

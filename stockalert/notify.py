@@ -10,7 +10,7 @@ from email.mime.text import MIMEText
 import pandas as pd
 import requests
 
-from . import db
+from . import db, zones
 from .config import INSTANT_PRIORITY, get
 
 log = logging.getLogger("notify")
@@ -76,9 +76,18 @@ def format_alert(a, rich=True):
         lines.append(f"Numbers: {e(nums_txt)}")
     if sc:
         lines.append(f"Scores: {sc}")
+    if a.get("rule") == "zone_change" and a.get("symbol"):
+        z = _zone(a["symbol"])
+        if z:  # private (Telegram/email only) buy/sell wording - never stored or published
+            lines.append(e(zones.private_text(z)))
     if a.get("source"):
         lines.append(f'<a href="{e(a["source"])}">Source</a>')
     return "\n".join(lines)
+
+
+def _zone(symbol):
+    df = db.query("SELECT data FROM zones WHERE symbol=?", (symbol,))
+    return json.loads(df.data.iloc[0]) if len(df) else None
 
 
 def _tracked():
@@ -135,6 +144,14 @@ def digest(kind="daily"):
     if len(up):
         parts.append("\n<b>Upcoming results (your stocks)</b>")
         parts += [f"• {r.symbol} — {r.date}" for r in up.itertuples()]
+    zq = db.query("""SELECT symbol, zone, data FROM zones WHERE symbol IN
+                     (SELECT symbol FROM watchlists UNION SELECT symbol FROM portfolio) ORDER BY symbol""")
+    if len(zq):  # private wording: Telegram/email only
+        order = {"below": 0, "cheap_low_quality": 1, "above": 2, "within": 3}
+        zq = zq.assign(o=zq.zone.map(order)).sort_values(["o", "symbol"])
+        parts.append("\n<b>Your stocks — price zones</b>")
+        for r in zq.itertuples(index=False):
+            parts.append(f"<b>{e(r.symbol)}</b> " + e(zones.private_text(json.loads(r.data))))
     counts = al.priority.value_counts().to_dict()
     parts.append(f"\nTotal alerts: P1 {counts.get('P1', 0)} · P2 {counts.get('P2', 0)} · P3 {counts.get('P3', 0)}")
     parts.append(f"<i>{DISCLAIMER}</i>")
